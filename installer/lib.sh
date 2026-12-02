@@ -255,10 +255,10 @@ list_ssl_files() {
     "$NGINX_BIN" -T 2>/dev/null | awk '
       $1=="ssl_certificate" || $1=="ssl_certificate_key" || $1=="ssl_trusted_certificate" || $1=="ssl_client_certificate" {
         p=$2; sub(/;$/,"",p); gsub(/["'\'']/,"",p); if (p !~ /\$/ && p !~ /^(data|engine):/) print p }'
-    [[ -d /etc/nginx/ssl_files ]] && find /etc/nginx/ssl_files \( -type f -o -type l \) 2>/dev/null
+    if [[ -d /etc/nginx/ssl_files ]]; then find /etc/nginx/ssl_files \( -type f -o -type l \) 2>/dev/null; fi
   } | while read -r p; do
     [[ $p == /* ]] || p="/etc/nginx/$p"
-    [[ -f $p ]] && echo "$p"
+    if [[ -f $p ]]; then echo "$p"; fi
   done | LC_ALL=C sort -u
 }
 ssl_files_hashes() { list_ssl_files | while read -r f; do printf '%s  %s  %s\n' "$(sha256_of "$f")" "$(stat -c '%a %U:%G' "$f")" "$f"; done; }
@@ -325,7 +325,7 @@ external_config_files() {
     $1 ~ /^(ssl_certificate|ssl_certificate_key|ssl_trusted_certificate|ssl_client_certificate|ssl_dhparam|ssl_password_file|ssl_session_ticket_key|auth_basic_user_file|auth_jwt_key_file|include|load_module)$/ {
       p=$2; sub(/;$/,"",p); gsub(/["'\'']/,"",p)
       if (p ~ /^\// && p !~ /^\/etc\/nginx\// && p !~ /[$*?\[]/) print p }' | LC_ALL=C sort -u | while read -r p; do
-    [[ -f $p ]] && printf '%s\n' "$p"
+    if [[ -f $p ]]; then printf '%s\n' "$p"; fi
   done
 }
 # an interrupted (never finished) upgrade leaves STATUS=IN-PROGRESS in its backup dir

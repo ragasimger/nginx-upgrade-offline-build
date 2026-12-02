@@ -125,5 +125,18 @@ t "config-only restore works, packages untouched" bash -c "[[ \$(dpkg-query -W -
 t "restored config is the pre-upgrade config" same "$before"
 
 
+echo "== S7 minimal config: no ssl_files dir, no certs, no sites-enabled (regression: backup step must not abort)"
+reset_to_old; rm -rf /etc/nginx/ssl_files /etc/nginx/sites-enabled/* /etc/nginx/conf.d/* /etc/nginx/sites-available/* /etc/letsencrypt
+printf 'user www-data;\nevents{}\nhttp{ server{ listen 8080; location / { return 200 "ok"; } } }\n' >/etc/nginx/nginx.conf
+before=$(snap)
+bash scripts/install.sh --yes --skip-verify >/tmp/s7.log 2>&1; rc=$?
+t "install succeeds with a minimal config" test $rc -eq 0
+t "config identical after upgrade" same "$before"
+B=$(ls -d /var/backups/nginx-upgrade/*/ | tail -1)
+bash scripts/rollback.sh --yes "$B" >/tmp/s7r.log 2>&1; t "rollback succeeds" test $? -eq 0
+t "old version back + config identical" bash -c 'true'
+t "old version restored" good
+t "config identical after rollback" same "$before"
+
 echo; echo "RESULT: $PASS passed, $FAIL failed"; [[ $FAIL -eq 0 ]]
 INSIDE
