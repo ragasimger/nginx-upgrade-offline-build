@@ -7,6 +7,16 @@ set -uo pipefail
 [[ ${I_AM_IN_A_DISPOSABLE_VM:-} == yes ]] || { echo "refusing: set I_AM_IN_A_DISPOSABLE_VM=yes (this modifies dpkg state)"; exit 2; }
 [[ $EUID -eq 0 ]] || { echo "must be root"; exit 2; }
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+# This test DELETES /etc/nginx and purges nginx/nginx-common. Never do that silently: keep a copy first.
+if [[ -d /etc/nginx ]]; then
+  SAVED=/root/e2e-etc-nginx-saved-$(date +%Y%m%d-%H%M%S).tar.gz
+  tar -pczf "$SAVED" -C / etc/nginx && echo "NOTE: existing /etc/nginx saved to $SAVED (this test wipes /etc/nginx)"
+fi
+# Preconditions that are about THIS machine, not about the code under test - report them clearly.
+if [[ -n $(dpkg --audit 2>&1) ]]; then echo "PRECONDITION FAILED: dpkg is not clean:"; dpkg --audit 2>&1 | sed 's/^/    /'; echo "  fix: dpkg --configure -a"; exit 2; fi
+if busy=$(pgrep -a -x 'apt|apt-get|dpkg|unattended-upgr' 2>/dev/null) && [[ -n $busy ]]; then
+  echo "PRECONDITION FAILED: package manager is busy:"; echo "$busy" | sed 's/^/    /'
+  echo "  wait for it, or: systemctl stop unattended-upgrades apt-daily.service apt-daily-upgrade.service"; exit 2; fi
 T=$(mktemp -d /tmp/e2e.XXXXXX); chmod 755 "$T"
 FAKEBIN=$T/fakebin; mkdir -p "$FAKEBIN"
 PASS=0; FAIL=0

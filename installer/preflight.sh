@@ -62,7 +62,11 @@ for mp in /var /usr /etc; do
 done
 
 # dpkg must be healthy and no earlier upgrade may be half-finished
-if [[ -n $(dpkg --audit 2>/dev/null) ]]; then fail "dpkg reports broken/half-configured packages (run: dpkg --audit)"; else pass "dpkg database is consistent"; fi
+audit=$(dpkg --audit 2>&1 || true)
+if [[ -n $audit ]]; then
+  printf '%s\n' "$audit" | sed 's/^/        dpkg --audit: /' >&2
+  fail "dpkg reports broken/half-configured packages (see above; fix with: dpkg --configure -a)"
+else pass "dpkg database is consistent"; fi
 if inc=$(incomplete_backup_dir); then fail "an earlier upgrade did not finish: $inc - run: bash $SCRIPT_DIR/rollback.sh $inc"; else pass "no interrupted earlier upgrade"; fi
 mkdir -p "$BACKUP_ROOT" 2>/dev/null
 [[ -d $BACKUP_ROOT && -w $BACKUP_ROOT ]] && pass "backup location writable: $BACKUP_ROOT" || fail "backup location not writable: $BACKUP_ROOT"
@@ -76,7 +80,9 @@ else
   if [[ $cur == "$NGINX_DEB_VERSION" ]]; then note "target version already installed - installer will treat this as complete"; fi
 fi
 systemctl is-active --quiet nginx && info "nginx service: active" || note "nginx service is not active"
-if pgrep -x 'apt|apt-get|dpkg|unattended-upgr' >/dev/null 2>&1; then fail "another apt/dpkg process is running"; else pass "no competing package manager running"; fi
+if busy=$(pgrep -a -x 'apt|apt-get|dpkg|unattended-upgr' 2>/dev/null) && [[ -n $busy ]]; then
+  printf '%s\n' "$busy" | sed 's/^/        running: /' >&2
+  fail "another apt/dpkg process is running (see above)"; else pass "no competing package manager running"; fi
 
 # 6. current configuration validity
 if "$NGINX_BIN" -t >"$TMP/nginx-t.log" 2>&1; then pass "current nginx configuration test passes"
