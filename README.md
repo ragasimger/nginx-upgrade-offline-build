@@ -38,7 +38,7 @@ scp output/nginx-1.30.8-ubuntu26.04-amd64.tar.gz root@ntagapp:/opt/
 cd /opt && sha256sum nginx-1.30.8-ubuntu26.04-amd64.tar.gz     # compare with the recorded value
 tar -xzf nginx-1.30.8-ubuntu26.04-amd64.tar.gz && cd nginx-1.30.8-ubuntu26.04
 bash scripts/install.sh --dry-run      # preflight + simulated transaction, changes nothing
-bash scripts/install.sh                # asks you to type YES  (--yes to skip, --auto-rollback optional)
+bash scripts/install.sh                # asks you to type YES  (--yes to skip; failure after changes began => previous version AND config restored automatically, --no-auto-rollback to disable; --backup-copy-to DIR keeps a second verified copy)
 ```
 The installer refuses a bundle built for a different Ubuntu release or architecture. Existing configs,
 certificates and keys are preserved (see below). Expected ending:
@@ -49,7 +49,13 @@ Rollback Backup: AVAILABLE (/var/backups/nginx-upgrade/<timestamp>)
 ```
 `Application Checks: SKIPPED` means no URLs were configured — AC-09 is then **not** verified.
 
-**Rollback:** `bash scripts/rollback.sh` (latest backup) or `bash scripts/rollback.sh /var/backups/nginx-upgrade/<ts>`.
+**Rollback / recovery** (every backup in `/var/backups/nginx-upgrade/<ts>/` also holds its own `scripts/rollback.sh` and a `RESTORE.txt` with manual steps):
+* `bash scripts/rollback.sh [BACKUP_DIR]` - previous packages + config (latest backup by default); `--list` shows backups and their status.
+* `bash scripts/rollback.sh --config-only [BACKUP_DIR]` - only `/etc/nginx`, certs/keys outside it, systemd/logrotate files.
+* The config is restored even when the package step fails; the current tree is moved to `/etc/nginx.upgrade-failed-<ts>`, never deleted.
+* Backup contains: `nginx-config.tar.gz`, plain `config-tree/`, `external-files.tar.gz` (certs/keys outside `/etc/nginx`, symlinks dereferenced), exact old `.deb`s.
+* A run killed half-way (power loss, SIGKILL) leaves `STATUS=IN-PROGRESS`; preflight and install then refuse to continue until you roll back.
+* Tested in a disposable container: `bash tests/test-failure-modes-in-container.sh output/<bundle>.tar.gz`.
 
 Supported targets: whatever nginx.org publishes for amd64 (22.04, 24.04, 26.04 at the time of writing). Without the
 wrapper: `TARGET_UBUNTU=24.04 docker compose build && TARGET_UBUNTU=24.04 docker compose run --rm builder`.

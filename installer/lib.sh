@@ -317,3 +317,22 @@ url_host_matches_cert() { # URL IP|- -> 0 if the served certificate matches the 
 }
 
 latest_backup_dir() { find "$BACKUP_ROOT" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | LC_ALL=C sort | tail -1; }
+
+# external_config_files -> absolute paths OUTSIDE /etc/nginx that the active config depends on
+# (certs, keys, dhparam, htpasswd, absolute includes). Uses the running config (nginx -T).
+external_config_files() {
+  "$NGINX_BIN" -T 2>/dev/null | awk '
+    $1 ~ /^(ssl_certificate|ssl_certificate_key|ssl_trusted_certificate|ssl_client_certificate|ssl_dhparam|ssl_password_file|ssl_session_ticket_key|auth_basic_user_file|auth_jwt_key_file|include|load_module)$/ {
+      p=$2; sub(/;$/,"",p); gsub(/["'\'']/,"",p)
+      if (p ~ /^\// && p !~ /^\/etc\/nginx\// && p !~ /[$*?\[]/) print p }' | LC_ALL=C sort -u | while read -r p; do
+    [[ -f $p ]] && printf '%s\n' "$p"
+  done
+}
+# an interrupted (never finished) upgrade leaves STATUS=IN-PROGRESS in its backup dir
+incomplete_backup_dir() {
+  local d
+  for d in "$BACKUP_ROOT"/*/; do
+    [[ -f ${d}STATUS ]] && grep -q '^IN-PROGRESS' "${d}STATUS" && { printf '%s\n' "${d%/}"; return 0; }
+  done
+  return 1
+}

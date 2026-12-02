@@ -61,6 +61,13 @@ for mp in /var /usr /etc; do
   ((free >= MIN_FREE_MB)) && pass "$mp has ${free} MB free" || fail "$mp has only ${free} MB free (need ${MIN_FREE_MB})"
 done
 
+# dpkg must be healthy and no earlier upgrade may be half-finished
+if [[ -n $(dpkg --audit 2>/dev/null) ]]; then fail "dpkg reports broken/half-configured packages (run: dpkg --audit)"; else pass "dpkg database is consistent"; fi
+if inc=$(incomplete_backup_dir); then fail "an earlier upgrade did not finish: $inc - run: bash $SCRIPT_DIR/rollback.sh $inc"; else pass "no interrupted earlier upgrade"; fi
+mkdir -p "$BACKUP_ROOT" 2>/dev/null
+[[ -d $BACKUP_ROOT && -w $BACKUP_ROOT ]] && pass "backup location writable: $BACKUP_ROOT" || fail "backup location not writable: $BACKUP_ROOT"
+[[ -d /etc/nginx ]] && pass "/etc/nginx exists" || fail "/etc/nginx does not exist"
+
 # 5. current nginx state
 cur=$(installed_version nginx)
 if [[ -z $cur ]]; then fail "nginx package is not installed (this bundle upgrades an existing install)"

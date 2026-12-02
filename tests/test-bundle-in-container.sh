@@ -7,7 +7,7 @@ set -euo pipefail
 ARCHIVE=$(readlink -f "${1:?usage: $0 path/to/nginx-...tar.gz}")
 REL=$(basename "$ARCHIVE" | sed -n 's/.*-ubuntu\([0-9][0-9]\.[0-9][0-9]\)-.*/\1/p')
 [[ -n $REL ]] || { echo "cannot read Ubuntu release from archive name"; exit 1; }
-docker run --rm -i --network=bridge \
+docker run --rm -i --platform linux/amd64 --network=bridge \
   -v "$ARCHIVE:/in/bundle.tar.gz:ro" \
   "ubuntu:$REL" bash -s <<'INSIDE'
 set -euo pipefail

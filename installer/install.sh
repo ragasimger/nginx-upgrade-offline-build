@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Offline nginx upgrade. Run as root on production from the extracted bundle:
 #   bash scripts/install.sh [--dry-run] [--yes] [--auto-rollback] [--keep-new-config-files]
-#                           [--skip-verify] [--allow-no-rollback-debs]
+#                           [--skip-verify] [--allow-no-rollback-debs] [--no-auto-rollback]
+#                           [--backup-copy-to DIR]
+# On failure after changes began, the previous version AND config are restored automatically
+# (disable with --no-auto-rollback). --backup-copy-to stores a second verified copy of the backup.
 set -Eeuo pipefail
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 BUNDLE_ROOT=$(cd "$SCRIPT_DIR/.." && pwd)
@@ -10,12 +13,14 @@ source "$SCRIPT_DIR/lib.sh"
 load_env "$BUNDLE_ROOT/metadata/build.env"
 umask 077
 
-DRY_RUN=0; ASSUME_YES=0; AUTO_ROLLBACK=0; KEEP_NEW=0; SKIP_VERIFY=0
+DRY_RUN=0; ASSUME_YES=0; AUTO_ROLLBACK=1; COPY_TO=""; KEEP_NEW=0; SKIP_VERIFY=0
 while (($#)); do
   case $1 in
     --dry-run) DRY_RUN=1 ;;
     --yes|-y) ASSUME_YES=1 ;;
     --auto-rollback) AUTO_ROLLBACK=1 ;;
+    --no-auto-rollback) AUTO_ROLLBACK=0 ;;
+    --backup-copy-to) COPY_TO=${2:?--backup-copy-to needs a directory}; shift ;;
     --keep-new-config-files) KEEP_NEW=1 ;;
     --skip-verify) SKIP_VERIFY=1 ;;
     --allow-no-rollback-debs) export ALLOW_NO_ROLLBACK_DEBS=1 ;;
@@ -26,6 +31,7 @@ while (($#)); do
 done
 
 require_root
+trap '' HUP   # a dropped SSH session must never kill the upgrade half-way
 trap 'warn "error at line $LINENO: $BASH_COMMAND"' ERR
 [[ $BUNDLE_ROOT != *[[:space:]]* ]] || die "bundle path must not contain whitespace: $BUNDLE_ROOT"
 mkdir -p "$LOG_ROOT" "$BACKUP_ROOT"; chmod 700 "$LOG_ROOT" "$BACKUP_ROOT"
@@ -41,14 +47,18 @@ on_exit() {
   local rc=$?
   [[ -n $STATE ]] && rm -rf "$STATE"
   if ((rc != 0)); then
+    trap '' INT TERM HUP   # never let the recovery itself be interrupted
     echo
     if ((CHANGES_STARTED)); then
       warn "UPGRADE FAILED after package changes began - the system may be in a mixed state."
       if ((AUTO_ROLLBACK)) && [[ -n $BACKUP_DIR ]]; then
         warn "--auto-rollback: restoring the previous version now"
-        bash "$SCRIPT_DIR/rollback.sh" --yes "$BACKUP_DIR" || warn "AUTOMATIC ROLLBACK FAILED - manual intervention required (backup: $BACKUP_DIR)"
+        bash "$SCRIPT_DIR/rollback.sh" --yes "$BACKUP_DIR" \
+          || warn "AUTOMATIC ROLLBACK FAILED - follow $BACKUP_DIR/RESTORE.txt (your config is in $BACKUP_DIR/nginx-config.tar.gz)"
       else
-        warn "To restore the previous version run:  bash $SCRIPT_DIR/rollback.sh $BACKUP_DIR"
+        warn "To restore the previous version AND configuration run:  bash $SCRIPT_DIR/rollback.sh $BACKUP_DIR"
+        warn "Only the configuration:                                   bash $SCRIPT_DIR/rollback.sh --config-only $BACKUP_DIR"
+        warn "Manual steps (no scripts needed): $BACKUP_DIR/RESTORE.txt"
       fi
     else
       warn "Upgrade stopped before any package change. Nothing needs rolling back."
@@ -59,6 +69,10 @@ on_exit() {
 trap on_exit EXIT
 
 info "nginx offline upgrade $RUN_TS (target $NGINX_DEB_VERSION)  dry-run=$DRY_RUN"
+
+if inc=$(incomplete_backup_dir); then
+  die "an earlier upgrade did not finish ($inc). Restore first: bash $SCRIPT_DIR/rollback.sh $inc"
+fi
 
 # --- Idempotency ----------------------------------------------------------------
 cur=$(installed_version nginx)
@@ -100,6 +114,9 @@ if ((!ASSUME_YES)); then
 fi
 
 # --- Step 7: backup --------------------------------------------------------------
+need_mb=$(( ( $(du -sk /etc/nginx | cut -f1) * 4 + $(du -sk /usr/share/nginx 2>/dev/null | cut -f1) * 2 ) / 1024 + 50 ))
+have_mb=$(df -Pm "$BACKUP_ROOT" | awk 'NR==2{print $4}')
+((have_mb >= need_mb)) || die "not enough space for the backup in $BACKUP_ROOT (${have_mb} MB free, need ~${need_mb} MB)"
 BACKUP_DIR="$BACKUP_ROOT/$RUN_TS"
 [[ ! -e $BACKUP_DIR ]] || die "backup directory already exists, refusing to overwrite: $BACKUP_DIR"
 mkdir -m 700 "$BACKUP_DIR"
@@ -127,10 +144,40 @@ dpkg -l 'nginx' 'nginx-*' 'libnginx-mod-*' >"$B/nginx-package-list.txt" 2>&1 || 
 "$NGINX_BIN" -T >"$B/nginx-T.txt" 2>&1 || true
 
 extras=()
-for f in /etc/systemd/system/nginx.service /etc/systemd/system/nginx.service.d /etc/logrotate.d/nginx /etc/default/nginx; do
+for f in /etc/systemd/system/nginx.service /etc/systemd/system/nginx.service.d /etc/logrotate.d/nginx /etc/default/nginx /etc/init.d/nginx /usr/share/nginx/html; do
   [[ -e $f ]] && extras+=("${f#/}")
 done
 if ((${#extras[@]})); then tar --numeric-owner -pczf "$B/nginx-systemd-and-misc.tar.gz" -C / "${extras[@]}"; fi
+
+# Files the config depends on that live OUTSIDE /etc/nginx (certs, keys, dhparam, htpasswd, includes).
+# Symlinks are dereferenced so e.g. /etc/letsencrypt/live/* is captured with its real content.
+external_config_files >"$B/external-files.lst" || true
+if [[ -s $B/external-files.lst ]]; then
+  tar --numeric-owner -hpczf "$B/external-files.tar.gz" -C / -T <(sed 's#^/##' "$B/external-files.lst")
+  info "also backed up $(wc -l <"$B/external-files.lst") config-referenced file(s) outside /etc/nginx"
+fi
+# Plain, directly usable copy of the config tree (restorable with nothing but cp/mv)
+cp -a /etc/nginx "$B/config-tree"
+# Recovery tooling + manual instructions travel WITH the backup (the bundle may be gone later)
+mkdir "$B/scripts"; install -m 0755 "$SCRIPT_DIR/lib.sh" "$SCRIPT_DIR/rollback.sh" "$B/scripts/"
+cat >"$B/RESTORE.txt" <<EOT
+Recovery for the nginx upgrade of $RUN_TS (all steps work offline; run as root)
+
+A) Everything (packages + config), preferred:
+     bash $B/scripts/rollback.sh $B
+B) Config only (packages left as they are):
+     bash $B/scripts/rollback.sh --config-only $B
+C) By hand, no scripts:
+     systemctl stop nginx
+     mv /etc/nginx /etc/nginx.broken 2>/dev/null
+     tar --numeric-owner -xpzf $B/nginx-config.tar.gz -C /     # or: cp -a $B/config-tree /etc/nginx
+     [ -f $B/external-files.tar.gz ] && tar --skip-old-files --numeric-owner -xpzf $B/external-files.tar.gz -C /
+     dpkg -i $B/rollback-packages/*.deb                        # previous nginx packages
+     nginx -t && systemctl start nginx
+Backup content: nginx-config.tar.gz (/etc/nginx), config-tree/ (same, uncompressed), external-files.tar.gz
+(certs/keys outside /etc/nginx), rollback-packages/ (exact previous .debs), *-systemd-and-misc.tar.gz.
+EOT
+echo "IN-PROGRESS $RUN_TS" >"$B/STATUS"
 
 mkdir "$B/rollback-packages"
 while read -r p v; do
@@ -163,18 +210,24 @@ NEW_DEB_VERSION="$NGINX_DEB_VERSION"
 ALLOWED_REMOVE_REGEX="$ALLOWED_REMOVE_REGEX"
 EOF
 { echo "created: $RUN_TS"; echo "host: $(hostname -f 2>/dev/null || hostname)"; echo "bundle: $BUNDLE_ROOT"; echo; cat "$B/old-packages.txt"; } >"$B/backup-summary.txt"
-( cd "$B" && find . -type f ! -name backup-manifest.txt -print0 | sort -z | xargs -0 sha256sum >backup-manifest.txt )
+( cd "$B" && find . -type f ! -name backup-manifest.txt ! -name STATUS -print0 | sort -z | xargs -0 sha256sum >backup-manifest.txt )
 
 # verify the recovery point (AC-11)
 ( cd "$B" && sha256sum -c --quiet backup-manifest.txt ) || die "backup self-check failed (checksums)"
 tar --numeric-owner -dzf "$B/nginx-config.tar.gz" -C / || die "backup does not match /etc/nginx - aborting before any change"
 [[ $(tar -tzf "$B/nginx-config.tar.gz" | wc -l) == $(find /etc/nginx | wc -l) ]] || die "backup archive is incomplete"
 ok "backup verified: $B"
+if [[ -n $COPY_TO ]]; then
+  mkdir -p "$COPY_TO" && cp -a "$B" "$COPY_TO/" && ( cd "$COPY_TO/$(basename "$B")" && sha256sum -c --quiet backup-manifest.txt ) \
+    || die "could not write/verify the second backup copy in $COPY_TO - aborting before any change"
+  ok "second backup copy verified: $COPY_TO/$(basename "$B")"
+fi
 
 # --- Step 10: install -------------------------------------------------------------
 export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l
 info "Installing verified packages from the local bundle"
 CHANGES_STARTED=1
+trap '' INT TERM HUP    # do not let Ctrl-C / signals interrupt dpkg mid-transaction
 apt-get "${LOCAL_APT_OPTS[@]}" -y -o Dpkg::Options::=--force-confold \
   install "nginx=$NGINX_DEB_VERSION"
 [[ $(installed_version nginx) == "$NGINX_DEB_VERSION" ]] || die "nginx $NGINX_DEB_VERSION is not the installed version after install"
@@ -183,12 +236,12 @@ ok "packages installed"
 # --- Step 11: reconcile config so behaviour is unchanged -----------------------------
 snapshot_tree /etc/nginx "$STATE/post"
 export LC_ALL=C
-{ comm -23 "$B/etc-nginx.meta" "$STATE/post.meta" | awk -F'\t' '$2=="f"||$2=="l"{print $1}'
+{ comm -23 "$B/etc-nginx.meta" "$STATE/post.meta" | awk -F'\t' '$2=="f"||$2=="l"||$2=="d"{print $1}'
   comm -23 "$B/etc-nginx.sha"  "$STATE/post.sha"  | sed 's/^[0-9a-f]\{64\}  //'; } | sort -u >"$STATE/restore.lst"
 if [[ -s $STATE/restore.lst ]]; then
   warn "package scripts changed/removed these config files; restoring from backup:"; sed 's/^/    /' "$STATE/restore.lst" >&2
   sed 's#^/##' "$STATE/restore.lst" >"$STATE/restore-members.lst"
-  tar --numeric-owner -xpzf "$B/nginx-config.tar.gz" -C / --overwrite -T "$STATE/restore-members.lst"
+  tar --numeric-owner -xpzf "$B/nginx-config.tar.gz" -C / --overwrite --no-recursion -T "$STATE/restore-members.lst"
 fi
 comm -13 <(cut -f1 "$B/etc-nginx.meta" | sort) <(find /etc/nginx \( -type f -o -type l \) | sort) >"$STATE/added.lst"
 if [[ -s $STATE/added.lst ]]; then
@@ -201,6 +254,13 @@ if [[ -s $STATE/added.lst ]]; then
   fi
 fi
 unset LC_ALL
+
+# Integrity gate: every file/symlink that existed before MUST exist again with identical content.
+snapshot_tree /etc/nginx "$STATE/final"
+[[ -d /etc/nginx ]] || die "/etc/nginx is missing after the upgrade"
+missing=$(comm -23 "$B/etc-nginx.sha" "$STATE/final.sha" | wc -l)
+((missing == 0)) || { comm -23 "$B/etc-nginx.sha" "$STATE/final.sha" | sed 's/^/    /' >&2; die "configuration integrity check failed: $missing file(s) differ from the backup"; }
+ok "configuration integrity verified: all original files present and unchanged"
 
 # --- Steps 11-12: validate and (re)start --------------------------------------------
 systemctl daemon-reload || warn "systemctl daemon-reload failed"
@@ -240,4 +300,5 @@ NEW_VERSION=$(nginx_binary_version)
   echo "Application Checks: $APP_RESULT"
   echo "Rollback Backup: AVAILABLE ($B)"
 } | tee "$B/installation-report.txt"
+echo "FINISHED verify-rc=$VERIFY_RC $(date +%F-%H%M%S)" >"$B/STATUS"   # no longer IN-PROGRESS
 ((VERIFY_RC == 0)) || die "post-installation verification failed (see $B/verification-report.txt)"
