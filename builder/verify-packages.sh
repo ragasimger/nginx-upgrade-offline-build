@@ -49,7 +49,7 @@ for d in "${all_debs[@]}" "${rb_debs[@]}"; do
   done
   ((found)) || die "$(basename "$d") is not listed in any downloaded repository index"
 done
-for f in "$LISTS"/*_Packages; do [[ -n ${keep[$f]:-} ]] || rm -f "$f"; done
+for f in "$LISTS"/*_Packages; do [[ -n ${keep[$f]:-} ]] || rm -f "$f" "$f".gz "$f".xz "$f".bz2; done
 for r in "$LISTS"/*_InRelease; do
   b=${r%InRelease}; set -- "$b"*_Packages
   (($# > 0)) || rm -f "$r"

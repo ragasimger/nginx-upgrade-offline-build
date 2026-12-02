@@ -64,13 +64,21 @@ prepare_keyring() {
   [[ -s $out ]] || die "failed to export signing key(s)"
 }
 
+# _release_sha RELEASE_PLAINTEXT PATH -> SHA256 recorded for PATH in the signed Release (empty if none)
+_release_sha() {
+  awk -v p="$2" '
+    /^SHA256:/ {s=1; next}
+    /^[A-Za-z0-9-]+:/ {s=0}
+    s && $3==p {print $1; exit}' "$1"
+}
+
 # verify_index_chain LISTS_DIR NGINX_KEYRING VERIFIED_PACKAGES_OUT
 # For every *_InRelease in LISTS_DIR: verify its signature (nginx.org -> pinned nginx key,
 # everything else -> Ubuntu archive keyring), then require every sibling *_Packages file to
 # match the SHA256 recorded in the signed release. Concatenates verified Packages indexes
 # into VERIFIED_PACKAGES_OUT.
 verify_index_chain() {
-  local lists=$1 nkr=$2 out=$3 rel base kr plain f rest path want got n=0 ng=0
+  local lists=$1 nkr=$2 out=$3 rel base kr plain f rest path want wantc got n=0 ng=0
   : >"$out"
   shopt -q nullglob && ng=1
   shopt -s nullglob
@@ -87,12 +95,24 @@ verify_index_chain() {
     for f in "$base"*_Packages; do
       rest=${f#"$base"}
       path=${rest//_//}
-      want=$(awk -v p="$path" '
-        /^SHA256:/ {s=1; next}
-        /^[A-Za-z0-9-]+:/ {s=0}
-        s && $3==p {print $1; exit}' "$plain")
-      [[ -n $want ]] || { rm -f "$plain"; die "no signed SHA256 for $path in $(basename "$rel")"; }
       got=$(sha256_of "$f")
+      want=$(_release_sha "$plain" "$path")
+      if [[ -z $want ]]; then
+        # Release lists only compressed variants: verify the shipped compressed copy against the
+        # signed hash, then require the plain index to be exactly its decompressed content.
+        local ext dec
+        for ext in gz xz bz2; do
+          wantc=$(_release_sha "$plain" "$path.$ext")
+          [[ -n $wantc && -f $f.$ext ]] || continue
+          [[ $wantc == "$(sha256_of "$f.$ext")" ]] || { rm -f "$plain"; die "signed hash mismatch for $(basename "$f").$ext"; }
+          case $ext in gz) dec=gzip ;; xz) dec=xz ;; bz2) dec=bzip2 ;; esac
+          command -v "$dec" >/dev/null 2>&1 || { rm -f "$plain"; die "need '$dec' to verify $(basename "$f")"; }
+          "$dec" -dc "$f.$ext" 2>/dev/null | cmp -s - "$f" \
+            || { rm -f "$plain"; die "$(basename "$f") does not match its signed compressed original"; }
+          want=$got; break
+        done
+      fi
+      [[ -n $want ]] || { rm -f "$plain"; die "no signed SHA256 for $path (or .gz/.xz/.bz2) in $(basename "$rel")"; }
       [[ $want == "$got" ]] || { rm -f "$plain"; die "index hash mismatch for $(basename "$f")"; }
       cat "$f" >>"$out"; printf '\n' >>"$out"
       n=$((n + 1))

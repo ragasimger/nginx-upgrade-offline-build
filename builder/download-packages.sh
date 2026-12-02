@@ -127,4 +127,20 @@ echo "${OLD_NGINX_VERSION:-unknown}" >"$WORK/old-nginx-version"
 # 9. Keep a copy of the signed indexes for offline authenticity checking on production
 mkdir -p "$BUNDLE/metadata/apt-lists"
 cp "$LISTS"/*_InRelease "$LISTS"/*_Packages "$BUNDLE/metadata/apt-lists/"
+# Some repos (nginx.org) list only COMPRESSED indexes in their signed Release. For those, also ship the
+# compressed original so production can prove: signature -> compressed hash -> decompressed content.
+while IFS='|' read -r by fname uri; do
+  [[ $by == Packages && -f $fname ]] || continue
+  base=$(basename "$fname"); h=$(sha256_of "$fname")
+  grep -qsF "$h" "$LISTS"/*_InRelease && continue
+  got=0
+  for ext in gz xz bz2; do
+    if curl -fsSL --max-time 180 "$uri.$ext" -o "$WORK/idx.$ext" 2>/dev/null \
+       && grep -qsF "$(sha256_of "$WORK/idx.$ext")" "$LISTS"/*_InRelease; then
+      install -m 0644 "$WORK/idx.$ext" "$BUNDLE/metadata/apt-lists/$base.$ext"; got=1
+      info "shipping signed compressed index for $base (.$ext)"; break
+    fi
+  done
+  ((got)) || warn "no signed compressed index found for $base - verification will fail"
+done < <(apt-get "${APT[@]}" indextargets --format '$(CREATED_BY)|$(FILENAME)|$(URI)')
 ok "download phase complete"

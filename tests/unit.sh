@@ -35,13 +35,13 @@ NGINX_KEY_FPRS_PINNED=("0000000000000000000000000000000000000000")
 tn "unpinned key rejected" bash -c "source '$ROOT/installer/lib.sh'; NGINX_KEY_FPRS_PINNED=(0000000000000000000000000000000000000000); prepare_keyring '$T/key.asc' '$T/x.gpg'"
 NGINX_KEY_FPRS_PINNED=("$FPR")
 echo "tampered" >>"$T/lists/nginx.org_packages_ubuntu_dists_resolute_nginx_binary-amd64_Packages"
-tn "modified Packages index rejected" bash -c "$(declare -f die info ok warn sha256_of verify_index_chain _ts); UBUNTU_KEYRING='$T/ubuntu-test.gpg'; verify_index_chain '$T/lists' '$T/nginx.gpg' '$T/v2.txt'"
+tn "modified Packages index rejected" bash -c "$(declare -f die info ok warn sha256_of verify_index_chain _release_sha _ts); UBUNTU_KEYRING='$T/ubuntu-test.gpg'; verify_index_chain '$T/lists' '$T/nginx.gpg' '$T/v2.txt'"
 # forged release signed by a different key
 export GNUPGHOME=$T/gnupg2; mkdir -m 700 "$GNUPGHOME"
 gpg --batch --quiet --passphrase '' --quick-gen-key "evil <e@example.com>" rsa2048 sign never 2>/dev/null
 printf 'Package: foo\nVersion: 1\nSHA256: %s\n' "$H" >"$T/lists/nginx.org_packages_ubuntu_dists_resolute_nginx_binary-amd64_Packages"
 mkrelease "$(sha256_of "$T/lists/nginx.org_packages_ubuntu_dists_resolute_nginx_binary-amd64_Packages")"
-tn "release signed by untrusted key rejected" bash -c "$(declare -f die info ok warn sha256_of verify_index_chain _ts); UBUNTU_KEYRING='$T/ubuntu-test.gpg'; verify_index_chain '$T/lists' '$T/nginx.gpg' '$T/v3.txt'"
+tn "release signed by untrusted key rejected" bash -c "$(declare -f die info ok warn sha256_of verify_index_chain _release_sha _ts); UBUNTU_KEYRING='$T/ubuntu-test.gpg'; verify_index_chain '$T/lists' '$T/nginx.gpg' '$T/v3.txt'"
 
 # ---- nginx.org-style key file: anchor key + a SEPARATE key that actually signs the repo ----------------
 export GNUPGHOME=$T/gnupg3; mkdir -m 700 "$GNUPGHOME"
@@ -54,11 +54,26 @@ printf 'Package: foo\nVersion: 1\nSHA256: %s\n' "$H" >"$T/lists/nginx.org_packag
 mkrelease "$(sha256_of "$T/lists/nginx.org_packages_ubuntu_dists_resolute_nginx_binary-amd64_Packages")"
 gpg --batch --yes --quiet --local-user "$SIGNER" --clearsign --output "$T/lists/nginx.org_packages_ubuntu_dists_resolute_InRelease" "$T/Release"
 NGINX_KEY_FPRS_PINNED=("$ANCHOR"); NGINX_SIGNER_FPRS=""
-t  "default mode: repo signed by non-anchor key from the same key file verifies" bash -c "$(declare -f die info ok warn sha256_of prepare_keyring verify_index_chain _ts); NGINX_KEY_FPRS_PINNED=($ANCHOR); UBUNTU_KEYRING='$T/ubuntu-test.gpg'; prepare_keyring '$T/both.asc' '$T/both.gpg' && verify_index_chain '$T/lists' '$T/both.gpg' '$T/v4.txt'"
-tn "strict mode with only the anchor key rejects that repo" bash -c "$(declare -f die info ok warn sha256_of prepare_keyring verify_index_chain _ts); NGINX_KEY_FPRS_PINNED=($ANCHOR); NGINX_SIGNER_FPRS=$ANCHOR; UBUNTU_KEYRING='$T/ubuntu-test.gpg'; prepare_keyring '$T/both.asc' '$T/s.gpg' && verify_index_chain '$T/lists' '$T/s.gpg' '$T/v5.txt'"
-t  "strict mode with the real signer pinned accepts it" bash -c "$(declare -f die info ok warn sha256_of prepare_keyring verify_index_chain _ts); NGINX_KEY_FPRS_PINNED=($ANCHOR); NGINX_SIGNER_FPRS=$SIGNER; UBUNTU_KEYRING='$T/ubuntu-test.gpg'; prepare_keyring '$T/both.asc' '$T/s2.gpg' && verify_index_chain '$T/lists' '$T/s2.gpg' '$T/v6.txt'"
+t  "default mode: repo signed by non-anchor key from the same key file verifies" bash -c "$(declare -f die info ok warn sha256_of prepare_keyring verify_index_chain _release_sha _ts); NGINX_KEY_FPRS_PINNED=($ANCHOR); UBUNTU_KEYRING='$T/ubuntu-test.gpg'; prepare_keyring '$T/both.asc' '$T/both.gpg' && verify_index_chain '$T/lists' '$T/both.gpg' '$T/v4.txt'"
+tn "strict mode with only the anchor key rejects that repo" bash -c "$(declare -f die info ok warn sha256_of prepare_keyring verify_index_chain _release_sha _ts); NGINX_KEY_FPRS_PINNED=($ANCHOR); NGINX_SIGNER_FPRS=$ANCHOR; UBUNTU_KEYRING='$T/ubuntu-test.gpg'; prepare_keyring '$T/both.asc' '$T/s.gpg' && verify_index_chain '$T/lists' '$T/s.gpg' '$T/v5.txt'"
+t  "strict mode with the real signer pinned accepts it" bash -c "$(declare -f die info ok warn sha256_of prepare_keyring verify_index_chain _release_sha _ts); NGINX_KEY_FPRS_PINNED=($ANCHOR); NGINX_SIGNER_FPRS=$SIGNER; UBUNTU_KEYRING='$T/ubuntu-test.gpg'; prepare_keyring '$T/both.asc' '$T/s2.gpg' && verify_index_chain '$T/lists' '$T/s2.gpg' '$T/v6.txt'"
 tn "key file without the anchor fingerprint is rejected" bash -c "$(declare -f die info ok warn prepare_keyring _ts); NGINX_KEY_FPRS_PINNED=(0000000000000000000000000000000000000000); prepare_keyring '$T/both.asc' '$T/x.gpg'"
 NGINX_KEY_FPRS_PINNED=("$FPR")
+
+# ---- Release that lists ONLY compressed indexes (as nginx.org does) ---------------------------------------
+export GNUPGHOME=$T/gnupg4; mkdir -m 700 "$GNUPGHOME"
+gpg --batch --quiet --passphrase '' --quick-gen-key "gz <g@example.com>" rsa2048 sign never 2>/dev/null
+gpg --batch --export >"$T/gz.gpg"
+gzsetup() { rm -rf "$T/gl"; mkdir "$T/gl"; local P="$T/gl/nginx.org_packages_ubuntu_dists_noble_nginx_binary-amd64_Packages"
+  printf 'Package: foo\nVersion: 1\nSHA256: %s\n' "$H" >"$P"; gzip -kn "$P"
+  printf 'Date: x\nSHA256:\n %s 99 nginx/binary-amd64/Packages.gz\n' "$(sha256_of "$P.gz")" >"$T/gRel"
+  gpg --batch --yes --quiet --clearsign --output "$T/gl/nginx.org_packages_ubuntu_dists_noble_InRelease" "$T/gRel"; }
+GZV="$(declare -f die info ok warn sha256_of verify_index_chain _release_sha _ts)"
+gzrun() { bash -c "$GZV; verify_index_chain '$T/gl' '$T/gz.gpg' '$T/gv.txt'"; }
+gzsetup;                                                     t  "compressed-only Release: shipped .gz proves the plain index" gzrun
+gzsetup; rm -f "$T"/gl/*Packages.gz;                         tn "compressed-only Release: missing companion .gz rejected" gzrun
+gzsetup; echo "Package: evil" >>"$T/gl/nginx.org_packages_ubuntu_dists_noble_nginx_binary-amd64_Packages"; tn "compressed-only Release: plain index not matching the .gz rejected" gzrun
+gzsetup; printf 'junk' >>"$T/gl/nginx.org_packages_ubuntu_dists_noble_nginx_binary-amd64_Packages.gz"; tn "compressed-only Release: tampered .gz rejected" gzrun
 
 # ---- transaction policy -----------------------------------------------------------------------------
 printf 'nginx\nlibfoo\n' >"$T/bundled"; : >"$T/noup"
