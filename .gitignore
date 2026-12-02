@@ -3,3 +3,6 @@ output
 
 logs/*
 output/*
+e2e_log.txt
+*.log
+ntag-dpkg-status
