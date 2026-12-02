@@ -48,7 +48,11 @@ good() { nginx -t && [[ $(dpkg-query -W -f='${Version}' nginx) == "$OLD_NGINX_VE
 
 echo "== S1 happy path: config byte-identical, backup complete"
 mkcfg; before=$(snap)
+dpkg-query -W -f='${Package} ${Version}\n' | sort >/tmp/pk.before
 bash scripts/install.sh --yes --skip-verify >/tmp/s1.log 2>&1; rc=$?
+dpkg-query -W -f='${Package} ${Version}\n' | sort >/tmp/pk.after
+t "ONLY nginx changed (nginx upgraded, nginx-common removed, nothing else touched)" bash -c "diff /tmp/pk.before /tmp/pk.after | grep '^[<>]' | awk '{print \$2}' | sort -u | grep -vxE 'nginx|nginx-common' | wc -l | grep -qx 0"
+diff /tmp/pk.before /tmp/pk.after | grep '^[<>]' | sed 's/^/      pkg change: /' 
 t "install succeeds" test $rc -eq 0
 t "config + certs identical after upgrade" same "$before"
 B=$(ls -d /var/backups/nginx-upgrade/*/ | head -1)

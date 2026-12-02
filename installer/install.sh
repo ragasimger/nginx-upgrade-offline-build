@@ -114,7 +114,8 @@ if ((!ASSUME_YES)); then
 fi
 
 # --- Step 7: backup --------------------------------------------------------------
-need_mb=$(( ( $(du -sk /etc/nginx | cut -f1) * 4 + $(du -sk /usr/share/nginx 2>/dev/null | cut -f1) * 2 ) / 1024 + 50 ))
+cfg_kb=$({ du -sk /etc/nginx 2>/dev/null || true; } | cut -f1); share_kb=$({ du -sk /usr/share/nginx 2>/dev/null || true; } | cut -f1)
+need_mb=$(( ( ${cfg_kb:-0} * 4 + ${share_kb:-0} * 2 ) / 1024 + 50 ))
 have_mb=$(df -Pm "$BACKUP_ROOT" | awk 'NR==2{print $4}')
 ((have_mb >= need_mb)) || die "not enough space for the backup in $BACKUP_ROOT (${have_mb} MB free, need ~${need_mb} MB)"
 BACKUP_DIR="$BACKUP_ROOT/$RUN_TS"
