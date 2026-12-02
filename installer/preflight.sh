@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# Read-only production preflight (installer steps 1-6 + rollback readiness).
+# Makes NO changes to the system. Exit 0 = safe to proceed, 1 = at least one check failed.
+set -uo pipefail
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+BUNDLE_ROOT=$(cd "$SCRIPT_DIR/.." && pwd)
+# shellcheck source=/dev/null
+source "$SCRIPT_DIR/lib.sh"
+load_env "$BUNDLE_ROOT/metadata/build.env"
+
+FAILS=0; WARNS=0
+shopt -s nullglob
+pass() { ok "PASS  $*"; }
+fail() { warn "FAIL  $*"; FAILS=$((FAILS + 1)); }
+note() { warn "NOTE  $*"; WARNS=$((WARNS + 1)); }
+MIN_FREE_MB=${MIN_FREE_MB:-500}
+
+info "Preflight for nginx $NGINX_VERSION ($NGINX_DEB_VERSION) -> Ubuntu $TARGET_OS_VERSION/$TARGET_ARCH"
+
+# 1. root
+[[ $EUID -eq 0 ]] && pass "running as root" || fail "must run as root"
+
+# 3. OS + architecture
+# shellcheck source=/dev/null
+. /etc/os-release
+if [[ ${ID:-} == ubuntu && ${VERSION_ID:-} == "$TARGET_OS_VERSION" && ${VERSION_CODENAME:-} == "$TARGET_CODENAME" ]]; then
+  pass "OS is Ubuntu $VERSION_ID ($VERSION_CODENAME)"
+else fail "OS is ${PRETTY_NAME:-unknown}; this bundle is for Ubuntu $TARGET_OS_VERSION ($TARGET_CODENAME)"; fi
+[[ $(dpkg --print-architecture 2>/dev/null) == "$TARGET_ARCH" ]] && pass "architecture $TARGET_ARCH" \
+  || fail "architecture is $(dpkg --print-architecture 2>/dev/null), need $TARGET_ARCH"
+
+# tools
+for c in apt-get dpkg dpkg-deb dpkg-query gpg gpgv tar sha256sum flock systemctl find awk; do
+  command -v "$c" >/dev/null 2>&1 || fail "required tool missing: $c"
+done
+for c in ss openssl curl; do
+  command -v "$c" >/dev/null 2>&1 || note "optional tool missing: $c (related post-install checks will be skipped/limited)"
+done
+
+# 2. archive integrity (SHA256SUMS) + authenticity (signed upstream indexes)
+if (cd "$BUNDLE_ROOT" && sha256sum -c --quiet SHA256SUMS >/dev/null 2>&1); then pass "bundle checksums (SHA256SUMS) match"
+else fail "bundle checksum verification failed - archive is corrupt or modified"; fi
+
+TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
+if ( prepare_keyring "$BUNDLE_ROOT/keys/nginx_signing.key" "$TMP/nginx.gpg" \
+     && verify_index_chain "$BUNDLE_ROOT/metadata/apt-lists" "$TMP/nginx.gpg" "$TMP/verified.txt" \
+     && verify_debs_in_index "$TMP/verified.txt" "$BUNDLE_ROOT"/packages/*.deb "$BUNDLE_ROOT"/packages/dependencies/*.deb "$BUNDLE_ROOT"/rollback-packages/*.deb ) >"$TMP/chain.log" 2>&1; then
+  pass "package authenticity: signed indexes + pinned nginx key verified"
+else
+  sed 's/^/        /' "$TMP/chain.log" >&2; fail "package authenticity check failed"
+fi
+
+# bundle must not be writable by non-root
+bad_perm=$(find "$BUNDLE_ROOT" \( ! -user root -o -perm -0002 -o -perm -0020 \) -print -quit 2>/dev/null)
+[[ -z $bad_perm ]] && pass "bundle is root-owned and not group/world-writable" \
+  || fail "bundle has unsafe ownership/permissions (e.g. $bad_perm). Extract as root: tar -xzf ... (umask 022)"
+
+# 4. disk space
+for mp in /var /usr /etc; do
+  free=$(df -Pm "$mp" | awk 'NR==2{print $4}')
+  ((free >= MIN_FREE_MB)) && pass "$mp has ${free} MB free" || fail "$mp has only ${free} MB free (need ${MIN_FREE_MB})"
+done
+
+# 5. current nginx state
+cur=$(installed_version nginx)
+if [[ -z $cur ]]; then fail "nginx package is not installed (this bundle upgrades an existing install)"
+else
+  pass "installed nginx package: $cur (binary reports $(nginx_binary_version))"
+  if [[ $cur == "$NGINX_DEB_VERSION" ]]; then note "target version already installed - installer will treat this as complete"; fi
+fi
+systemctl is-active --quiet nginx && info "nginx service: active" || note "nginx service is not active"
+if pgrep -x 'apt|apt-get|dpkg|unattended-upgr' >/dev/null 2>&1; then fail "another apt/dpkg process is running"; else pass "no competing package manager running"; fi
+
+# 6. current configuration validity
+if "$NGINX_BIN" -t >"$TMP/nginx-t.log" 2>&1; then pass "current nginx configuration test passes"
+else sed 's/^/        /' "$TMP/nginx-t.log" >&2; fail "current nginx configuration is INVALID - fix before upgrading"; fi
+
+# rollback readiness: exact old .debs must exist (bundle or apt cache)
+missing=0
+while read -r p v; do
+  [[ -n $p ]] || continue
+  if path=$(find_old_deb "$p" "$v" "$BUNDLE_ROOT"); then info "rollback package available: $p $v ($path)"
+  else warn "rollback package NOT available: $p $v"; missing=1; fi
+done < <(installed_nginx_pkgs)
+if ((missing)); then
+  if [[ ${ALLOW_NO_ROLLBACK_DEBS:-0} == 1 ]]; then note "proceeding WITHOUT rollback packages (ALLOW_NO_ROLLBACK_DEBS=1)"
+  else fail "cannot guarantee rollback: exact installed .deb files are unavailable (bundle built for $OLD_NGINX_VERSION; see README)"; fi
+else pass "exact current .deb files are retained for rollback"; fi
+
+echo
+if ((FAILS)); then warn "PREFLIGHT FAILED: $FAILS failure(s), $WARNS note(s). Nothing was changed."; exit 1; fi
+ok "PREFLIGHT PASSED ($WARNS note(s))"

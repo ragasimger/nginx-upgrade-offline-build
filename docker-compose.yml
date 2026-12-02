@@ -1,0 +1,25 @@
+services:
+  builder:
+    build:
+      context: .
+      args:
+        UBUNTU_VERSION: "${TARGET_UBUNTU:-26.04}"
+    image: "nginx-offline-builder:ubuntu${TARGET_UBUNTU:-26.04}"
+    # Hardening: no privileged mode, no Docker socket, no host credentials.
+    privileged: false
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID]   # apt sandbox + chown output
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      TARGET_UBUNTU: "${TARGET_UBUNTU:-26.04}"
+      NGINX_VERSION: "${NGINX_VERSION:-}"
+      OLD_NGINX_VERSION: "${OLD_NGINX_VERSION:-}"
+      HOST_UID: "${HOST_UID:-1000}"
+      HOST_GID: "${HOST_GID:-1000}"
+    volumes:
+      - ./output:/output
+      - ./logs:/logs
+      # Optional but RECOMMENDED: directory holding "dpkg-status" copied from THAT production
+      # server (installer/collect-prod-state.sh). build-bundle.sh sets this per server.
+      - "${PROD_STATE_DIR:-./config/prod-state}:/input:ro"
+      - ./config/verify-urls.txt:/opt/config/verify-urls.txt:ro

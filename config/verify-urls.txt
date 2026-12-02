@@ -1,0 +1,9 @@
+# Application endpoints checked before and after the upgrade (AC-09).
+# One per line:   URL  [expected-status | -]  [ip | -]
+#   expected-status  HTTP code to expect; "-" (or omitted) = whatever it returned BEFORE the upgrade
+#   ip               connect here instead of DNS (e.g. 127.0.0.1 to hit the local nginx for that vhost)
+# Certificate errors are ignored for the HTTP request (-k); hostname/certificate matching is checked separately.
+#
+# Examples (replace with your real middleware endpoints):
+# https://middleware.example.com/health 200 127.0.0.1
+# https://middleware.example.com/api/ping - 127.0.0.1

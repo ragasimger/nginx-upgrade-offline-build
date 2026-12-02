@@ -1,0 +1,6 @@
+output/
+logs/
+tests/
+config/prod-state/
+.git
+*.tar.gz

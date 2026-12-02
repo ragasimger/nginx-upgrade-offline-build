@@ -1,0 +1,243 @@
+#!/usr/bin/env bash
+# Offline nginx upgrade. Run as root on production from the extracted bundle:
+#   bash scripts/install.sh [--dry-run] [--yes] [--auto-rollback] [--keep-new-config-files]
+#                           [--skip-verify] [--allow-no-rollback-debs]
+set -Eeuo pipefail
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+BUNDLE_ROOT=$(cd "$SCRIPT_DIR/.." && pwd)
+# shellcheck source=/dev/null
+source "$SCRIPT_DIR/lib.sh"
+load_env "$BUNDLE_ROOT/metadata/build.env"
+umask 077
+
+DRY_RUN=0; ASSUME_YES=0; AUTO_ROLLBACK=0; KEEP_NEW=0; SKIP_VERIFY=0
+while (($#)); do
+  case $1 in
+    --dry-run) DRY_RUN=1 ;;
+    --yes|-y) ASSUME_YES=1 ;;
+    --auto-rollback) AUTO_ROLLBACK=1 ;;
+    --keep-new-config-files) KEEP_NEW=1 ;;
+    --skip-verify) SKIP_VERIFY=1 ;;
+    --allow-no-rollback-debs) export ALLOW_NO_ROLLBACK_DEBS=1 ;;
+    -h|--help) sed -n '2,5p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    *) die "unknown option: $1" ;;
+  esac
+  shift
+done
+
+require_root
+trap 'warn "error at line $LINENO: $BASH_COMMAND"' ERR
+[[ $BUNDLE_ROOT != *[[:space:]]* ]] || die "bundle path must not contain whitespace: $BUNDLE_ROOT"
+mkdir -p "$LOG_ROOT" "$BACKUP_ROOT"; chmod 700 "$LOG_ROOT" "$BACKUP_ROOT"
+RUN_TS=$(date +%Y-%m-%d-%H%M%S)
+LOG="$LOG_ROOT/install-$RUN_TS.log"
+exec > >(tee -a "$LOG") 2>&1
+
+exec 9>/run/nginx-offline-upgrade.lock
+flock -n 9 || die "another nginx-offline-upgrade run is in progress"
+
+CHANGES_STARTED=0; BACKUP_DIR=""; STATE=""
+on_exit() {
+  local rc=$?
+  [[ -n $STATE ]] && rm -rf "$STATE"
+  if ((rc != 0)); then
+    echo
+    if ((CHANGES_STARTED)); then
+      warn "UPGRADE FAILED after package changes began - the system may be in a mixed state."
+      if ((AUTO_ROLLBACK)) && [[ -n $BACKUP_DIR ]]; then
+        warn "--auto-rollback: restoring the previous version now"
+        bash "$SCRIPT_DIR/rollback.sh" --yes "$BACKUP_DIR" || warn "AUTOMATIC ROLLBACK FAILED - manual intervention required (backup: $BACKUP_DIR)"
+      else
+        warn "To restore the previous version run:  bash $SCRIPT_DIR/rollback.sh $BACKUP_DIR"
+      fi
+    else
+      warn "Upgrade stopped before any package change. Nothing needs rolling back."
+    fi
+    warn "Log: $LOG"
+  fi
+}
+trap on_exit EXIT
+
+info "nginx offline upgrade $RUN_TS (target $NGINX_DEB_VERSION)  dry-run=$DRY_RUN"
+
+# --- Idempotency ----------------------------------------------------------------
+cur=$(installed_version nginx)
+if [[ $cur == "$NGINX_DEB_VERSION" ]]; then
+  ok "nginx $cur is already installed - nothing to upgrade"
+  if ((!SKIP_VERIFY)); then bash "$SCRIPT_DIR/verify.sh" || die "installed, but post-install verification failed"; fi
+  exit 0
+fi
+
+# --- Steps 1-6: preflight (root, archive integrity, OS/arch, disk, service, config) ---
+bash "$SCRIPT_DIR/preflight.sh" || die "preflight failed"
+PREV_VERSION=$(nginx_binary_version)
+
+# --- Steps 8-9: simulate against the bundled local repo only, reject unsafe changes ------
+STATE=$(mktemp -d /var/tmp/nginx-upgrade-apt.XXXXXX)
+make_local_apt "$STATE" "$BUNDLE_ROOT/packages"
+apt-get "${LOCAL_APT_OPTS[@]}" update >"$STATE/update.log" 2>&1 || { cat "$STATE/update.log" >&2; die "cannot index the bundled package repository"; }
+if ! apt-get "${LOCAL_APT_OPTS[@]}" -s install "nginx=$NGINX_DEB_VERSION" >"$STATE/sim.txt" 2>&1; then
+  cat "$STATE/sim.txt" >&2
+  die "package transaction cannot be satisfied from the bundle (missing/conflicting dependencies)"
+fi
+cp "$BUNDLE_ROOT/metadata/allowed-upgrades.txt" "$STATE/allowed-upgrades.txt" 2>/dev/null || : >"$STATE/allowed-upgrades.txt"
+echo "--- simulated package transaction ---"
+grep -E '^(Inst|Remv)' "$STATE/sim.txt" | sed 's/^/  /'
+echo "-------------------------------------"
+analyze_transaction "$STATE/sim.txt" "$ALLOWED_REMOVE_REGEX" "$BUNDLE_ROOT/metadata/package-list.txt" "$STATE/allowed-upgrades.txt" \
+  || die "REJECTED: transaction contains changes outside the approved scope"
+ok "transaction is within the approved scope"
+
+if ((DRY_RUN)); then
+  ok "DRY RUN COMPLETE - no backup was taken and nothing was changed."
+  exit 0
+fi
+
+if ((!ASSUME_YES)); then
+  [[ -t 0 ]] || die "no terminal available for confirmation; re-run with --yes"
+  printf 'Proceed with upgrade %s -> %s ? A brief nginx restart will occur. Type YES: ' "$PREV_VERSION" "$NGINX_VERSION"
+  read -r ans; [[ $ans == YES ]] || die "aborted by operator"
+fi
+
+# --- Step 7: backup --------------------------------------------------------------
+BACKUP_DIR="$BACKUP_ROOT/$RUN_TS"
+[[ ! -e $BACKUP_DIR ]] || die "backup directory already exists, refusing to overwrite: $BACKUP_DIR"
+mkdir -m 700 "$BACKUP_DIR"
+B=$BACKUP_DIR
+info "Creating backup in $B"
+
+tar --numeric-owner -pczf "$B/nginx-config.tar.gz" -C / etc/nginx
+snapshot_tree /etc/nginx "$B/etc-nginx"
+ssl_files_hashes >"$B/ssl-files-sha256.txt"
+installed_nginx_pkgs >"$B/old-packages.txt"
+dpkg -l 'nginx' 'nginx-*' 'libnginx-mod-*' >"$B/nginx-package-list.txt" 2>&1 || true
+{
+  while read -r p _; do dpkg-query -s "$p"; echo; dpkg -L "$p"; echo; done <"$B/old-packages.txt"
+  echo "== dpkg --verify"; dpkg --verify nginx nginx-common 2>&1 || true
+} >"$B/nginx-package-metadata.txt" 2>&1
+{
+  ls -l "$NGINX_BIN"; sha256sum "$NGINX_BIN"; "$NGINX_BIN" -V 2>&1; echo; ldd "$NGINX_BIN" 2>&1 || true
+} >"$B/nginx-binary-info.txt"
+{
+  systemctl cat nginx 2>&1 || true; echo
+  systemctl show nginx -p FragmentPath -p DropInPaths -p MainPID -p ActiveState -p UnitFileState 2>&1 || true
+} >"$B/nginx-systemd.txt"
+"$NGINX_BIN" -v >"$B/nginx-version.txt" 2>&1
+"$NGINX_BIN" -t >"$B/nginx-config-test.txt" 2>&1
+"$NGINX_BIN" -T >"$B/nginx-T.txt" 2>&1 || true
+
+extras=()
+for f in /etc/systemd/system/nginx.service /etc/systemd/system/nginx.service.d /etc/logrotate.d/nginx /etc/default/nginx; do
+  [[ -e $f ]] && extras+=("${f#/}")
+done
+if ((${#extras[@]})); then tar --numeric-owner -pczf "$B/nginx-systemd-and-misc.tar.gz" -C / "${extras[@]}"; fi
+
+mkdir "$B/rollback-packages"
+while read -r p v; do
+  src=$(find_old_deb "$p" "$v" "$BUNDLE_ROOT") || {
+    [[ ${ALLOW_NO_ROLLBACK_DEBS:-0} == 1 ]] && { warn "no rollback .deb for $p $v"; continue; }
+    die "rollback package for $p $v vanished"; }
+  cp -p "$src" "$B/rollback-packages/"
+done <"$B/old-packages.txt"
+
+# pre-upgrade behavioural baselines (compared again by verify.sh)
+listening_ports >"$B/baseline-listening-ports.txt" || true
+: >"$B/baseline-tls.txt"
+if command -v openssl >/dev/null 2>&1; then
+  while read -r p; do [[ -n $p ]] && tls_summary_line "$p" >>"$B/baseline-tls.txt"; done < <(ssl_listen_ports)
+fi
+: >"$B/baseline-endpoints.txt"
+if command -v curl >/dev/null 2>&1 && [[ -s $BUNDLE_ROOT/verify-urls.txt ]]; then
+  while read -r u e ip; do printf '%s\t%s\n' "$u" "$(probe_url "$u" "$ip")" >>"$B/baseline-endpoints.txt"; done < <(read_urls "$BUNDLE_ROOT/verify-urls.txt")
+fi
+
+was_active=no; systemctl is-active --quiet nginx && was_active=yes
+cat >"$B/state.env" <<EOF
+BACKUP_DIR="$B"
+RUN_TS="$RUN_TS"
+WAS_ACTIVE="$was_active"
+WAS_ENABLED="$(systemctl is-enabled nginx 2>/dev/null || echo unknown)"
+PREV_VERSION="$PREV_VERSION"
+PREV_DEB_VERSION="$cur"
+NEW_DEB_VERSION="$NGINX_DEB_VERSION"
+ALLOWED_REMOVE_REGEX="$ALLOWED_REMOVE_REGEX"
+EOF
+{ echo "created: $RUN_TS"; echo "host: $(hostname -f 2>/dev/null || hostname)"; echo "bundle: $BUNDLE_ROOT"; echo; cat "$B/old-packages.txt"; } >"$B/backup-summary.txt"
+( cd "$B" && find . -type f ! -name backup-manifest.txt -print0 | sort -z | xargs -0 sha256sum >backup-manifest.txt )
+
+# verify the recovery point (AC-11)
+( cd "$B" && sha256sum -c --quiet backup-manifest.txt ) || die "backup self-check failed (checksums)"
+tar --numeric-owner -dzf "$B/nginx-config.tar.gz" -C / || die "backup does not match /etc/nginx - aborting before any change"
+[[ $(tar -tzf "$B/nginx-config.tar.gz" | wc -l) == $(find /etc/nginx | wc -l) ]] || die "backup archive is incomplete"
+ok "backup verified: $B"
+
+# --- Step 10: install -------------------------------------------------------------
+export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l
+info "Installing verified packages from the local bundle"
+CHANGES_STARTED=1
+apt-get "${LOCAL_APT_OPTS[@]}" -y -o Dpkg::Options::=--force-confold \
+  install "nginx=$NGINX_DEB_VERSION"
+[[ $(installed_version nginx) == "$NGINX_DEB_VERSION" ]] || die "nginx $NGINX_DEB_VERSION is not the installed version after install"
+ok "packages installed"
+
+# --- Step 11: reconcile config so behaviour is unchanged -----------------------------
+snapshot_tree /etc/nginx "$STATE/post"
+export LC_ALL=C
+{ comm -23 "$B/etc-nginx.meta" "$STATE/post.meta" | awk -F'\t' '$2=="f"||$2=="l"{print $1}'
+  comm -23 "$B/etc-nginx.sha"  "$STATE/post.sha"  | sed 's/^[0-9a-f]\{64\}  //'; } | sort -u >"$STATE/restore.lst"
+if [[ -s $STATE/restore.lst ]]; then
+  warn "package scripts changed/removed these config files; restoring from backup:"; sed 's/^/    /' "$STATE/restore.lst" >&2
+  sed 's#^/##' "$STATE/restore.lst" >"$STATE/restore-members.lst"
+  tar --numeric-owner -xpzf "$B/nginx-config.tar.gz" -C / --overwrite -T "$STATE/restore-members.lst"
+fi
+comm -13 <(cut -f1 "$B/etc-nginx.meta" | sort) <(find /etc/nginx \( -type f -o -type l \) | sort) >"$STATE/added.lst"
+if [[ -s $STATE/added.lst ]]; then
+  if ((KEEP_NEW)); then warn "package added config files (kept: --keep-new-config-files):"; sed 's/^/    /' "$STATE/added.lst" >&2
+  else
+    warn "package added config files that were not part of your configuration; quarantining to $B/package-added-config-files/"
+    while read -r f; do
+      mkdir -p "$B/package-added-config-files/$(dirname "${f#/}")"; mv "$f" "$B/package-added-config-files/${f#/}"; echo "    $f"
+    done <"$STATE/added.lst"
+  fi
+fi
+unset LC_ALL
+
+# --- Steps 11-12: validate and (re)start --------------------------------------------
+systemctl daemon-reload || warn "systemctl daemon-reload failed"
+"$NGINX_BIN" -t || die "nginx configuration test FAILED after upgrade"
+ok "nginx configuration valid"
+
+load_env "$B/state.env"
+if [[ $WAS_ENABLED == enabled ]]; then systemctl enable nginx >/dev/null 2>&1 || true; fi
+if [[ $WAS_ACTIVE == yes ]]; then
+  if systemctl is-active --quiet nginx; then
+    pid=$(systemctl show -p MainPID --value nginx)
+    if [[ $pid != 0 ]] && readlink "/proc/$pid/exe" 2>/dev/null | grep -q '(deleted)'; then
+      info "running master still uses the old binary - restarting nginx"; systemctl restart nginx
+    fi
+  else
+    info "starting nginx"; systemctl start nginx
+  fi
+  sleep 2
+  systemctl is-active --quiet nginx || die "nginx is not active after upgrade"
+fi
+
+# --- Step 13: post-installation checks -----------------------------------------------
+TLS_RESULT="SKIPPED"; APP_RESULT="SKIPPED"; VERIFY_RC=0
+if ((!SKIP_VERIFY)); then
+  bash "$SCRIPT_DIR/verify.sh" --backup-dir "$B" || VERIFY_RC=$?
+  [[ -r $B/verify-summary.env ]] && load_env "$B/verify-summary.env"
+fi
+
+NEW_VERSION=$(nginx_binary_version)
+{
+  if ((VERIFY_RC == 0)); then echo "Nginx Upgrade: SUCCESS"; else echo "Nginx Upgrade: COMPLETED WITH FAILED CHECKS"; fi
+  echo "Previous Version: $PREV_VERSION"
+  echo "Installed Version: $NEW_VERSION"
+  echo "Configuration: VALID"
+  echo "Service: $(systemctl is-active nginx 2>/dev/null | tr a-z A-Z)"
+  echo "TLS Checks: $TLS_RESULT"
+  echo "Application Checks: $APP_RESULT"
+  echo "Rollback Backup: AVAILABLE ($B)"
+} | tee "$B/installation-report.txt"
+((VERIFY_RC == 0)) || die "post-installation verification failed (see $B/verification-report.txt)"
