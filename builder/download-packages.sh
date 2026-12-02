@@ -62,6 +62,14 @@ apt-get "${APT[@]}" update
 # 5. Resolve the exact package revision for the requested stable version
 info "Resolving nginx $NGINX_VERSION from nginx.org"
 apt-cache "${APT[@]}" madison nginx >"$WORK/madison.txt" || true
+if [[ $NGINX_VERSION == latest ]]; then
+  # Newest release published in the nginx.org STABLE repo for this Ubuntu release.
+  NGINX_VERSION=$(awk -F'|' '{v=$2; gsub(/ /,"",v); if (index($3,"nginx.org")>0) {sub(/-.*/,"",v); print v}}' \
+    "$WORK/madison.txt" | sort -uV | tail -1)
+  [[ -n $NGINX_VERSION ]] || die "could not determine the latest nginx version from nginx.org"
+  ok "latest stable nginx is $NGINX_VERSION"
+fi
+echo "$NGINX_VERSION" >"$WORK/nginx-version"
 NGINX_DEB_VERSION=$(awk -F'|' -v v="$NGINX_VERSION" '
   {ver=$2; gsub(/ /,"",ver)}
   index(ver, v "-")==1 && index($3,"nginx.org")>0 {print ver}' "$WORK/madison.txt" | sort -V | tail -1)

@@ -24,7 +24,7 @@ trap 'warn "error at line $LINENO: $BASH_COMMAND"' ERR
 # shellcheck source=/dev/null
 . /etc/os-release
 export TARGET_OS_VERSION=${VERSION_ID:?} TARGET_CODENAME=${VERSION_CODENAME:?}
-info "Build $BUILD_ID: nginx $NGINX_VERSION stable for Ubuntu $TARGET_OS_VERSION ($TARGET_CODENAME)/$TARGET_ARCH"
+info "Build $BUILD_ID: nginx ${NGINX_VERSION} stable for Ubuntu $TARGET_OS_VERSION ($TARGET_CODENAME)/$TARGET_ARCH"
 [[ ${ID:-} == ubuntu ]] || die "builder image is not Ubuntu"
 [[ -z ${TARGET_UBUNTU:-} || $TARGET_UBUNTU == "$TARGET_OS_VERSION" ]] \
   || die "requested Ubuntu $TARGET_UBUNTU but the image is $TARGET_OS_VERSION - rebuild the image (docker compose build)"
@@ -36,17 +36,19 @@ ok "build environment is Ubuntu $TARGET_OS_VERSION $TARGET_CODENAME $TARGET_ARCH
 
 export WORK BUNDLE BUILD_ID
 WORK=$(mktemp -d /tmp/build.XXXXXX)
-NAME="nginx-${NGINX_VERSION}-ubuntu${TARGET_OS_VERSION}"
-BUNDLE="$WORK/$NAME"
+BUNDLE="$WORK/bundle"   # renamed to nginx-<version>-ubuntu<rel> once the version is resolved
 mkdir -p "$BUNDLE"/{packages,keys,metadata,scripts}
 
 # --- Phases 2 & 3 ---------------------------------------------------------------
 bash /opt/builder/download-packages.sh
+NGINX_VERSION=$(<"$WORK/nginx-version"); export NGINX_VERSION   # resolves "latest"
+NAME="nginx-${NGINX_VERSION}-ubuntu${TARGET_OS_VERSION}"
 bash /opt/builder/verify-packages.sh
 bash /opt/builder/generate-manifest.sh
 
 # --- Phase 4: assemble -----------------------------------------------------------
 info "Assembling archive"
+mv "$BUNDLE" "$WORK/$NAME"; BUNDLE="$WORK/$NAME"; export BUNDLE
 for f in lib.sh preflight.sh install.sh verify.sh rollback.sh; do
   install -m 0755 "/opt/installer/$f" "$BUNDLE/scripts/$f"
 done

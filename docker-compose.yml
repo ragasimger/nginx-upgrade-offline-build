@@ -1,5 +1,7 @@
 services:
   builder:
+    # Production is amd64; force it so arm64 hosts (Apple Silicon) build correct packages via emulation.
+    platform: linux/amd64
     build:
       context: .
       args:

@@ -67,6 +67,7 @@ prepare_keyring() {
 # _release_sha RELEASE_PLAINTEXT PATH -> SHA256 recorded for PATH in the signed Release (empty if none)
 _release_sha() {
   awk -v p="$2" '
+    { sub(/\r$/, "") }   # nginx.org InRelease uses CRLF line endings
     /^SHA256:/ {s=1; next}
     /^[A-Za-z0-9-]+:/ {s=0}
     s && $3==p {print $1; exit}' "$1"

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # One command per production server. Runs on ANY host with Docker + internet (UAT's own OS is irrelevant):
-#   ./build-bundle.sh --ubuntu 24.04 [--prod-state path/to/dpkg-status] [--nginx 1.30.8]
+#   ./build-bundle.sh --ubuntu 24.04 [--prod-state path/to/dpkg-status] [--nginx latest|1.30.8]
 #                     [--old-version 1.24.0-2ubuntu7.x]   (only when --prod-state is not given)
 # The bundle is built inside an ubuntu:<release> container matching that production server and is
 # written to output/nginx-<ver>-ubuntu<release>-amd64.tar.gz
@@ -20,6 +20,13 @@ while (($#)); do
   shift
 done
 [[ $UBUNTU =~ ^[0-9]{2}\.[0-9]{2}$ ]] || { echo "--ubuntu is required, e.g. --ubuntu 24.04" >&2; usage; }
+command -v docker >/dev/null 2>&1 || { echo "docker is required (Docker Desktop, or Docker Engine + compose plugin)" >&2; exit 1; }
+docker compose version >/dev/null 2>&1 || { echo "the 'docker compose' plugin is required" >&2; exit 1; }
+docker info >/dev/null 2>&1 || { echo "cannot talk to the Docker daemon - is it running?" >&2; exit 1; }
+# The builder always runs as linux/amd64 (production arch). On a non-amd64 host (Apple Silicon, ARM
+# Linux) that needs emulation: Docker Desktop has it built in; on Linux run once:
+#   docker run --privileged --rm tonistiigi/binfmt --install amd64
+case "$(uname -m)" in x86_64|amd64) ;; *) echo "NOTE: $(uname -m) host - building the amd64 bundle under emulation (slower)." >&2 ;; esac
 HOST_UID=$(id -u); HOST_GID=$(id -g)
 export TARGET_UBUNTU=$UBUNTU HOST_UID HOST_GID
 PS_DIR=$(mktemp -d); trap 'rm -rf "$PS_DIR"' EXIT; chmod 755 "$PS_DIR"
