@@ -35,6 +35,14 @@ EOF
 if [[ -s /input/dpkg-status ]]; then
   grep -q '^Package: dpkg$' /input/dpkg-status || die "/input/dpkg-status does not look like a dpkg status file"
   grep -q '^Package: nginx$' /input/dpkg-status || warn "production status shows no nginx package"
+  # Guard against a status file from a different Ubuntu release (e.g. 26.04 state with a 24.04 image):
+  # libc6's upstream version is fixed per release.
+  prod_libc=$(awk 'BEGIN{RS="";FS="\n"} /(^|\n)Package: libc6\n/ && /Status: install ok installed/ {for(i=1;i<=NF;i++) if($i~/^Version: /){print substr($i,10); exit}}' /input/dpkg-status | head -1)
+  cont_libc=$(dpkg-query -W -f='${Version}' libc6)
+  if [[ -n $prod_libc && ${prod_libc#*:} != "${cont_libc#*:}" ]]; then
+    pu=${prod_libc#*:}; pu=${pu%%-*}; cu=${cont_libc#*:}; cu=${cu%%-*}
+    [[ $pu == "$cu" ]] || die "prod state looks like a different Ubuntu release than $TARGET_OS_VERSION (libc6 $prod_libc vs $cont_libc in the image). Use --ubuntu <that server's release>."
+  fi
   cp /var/lib/dpkg/status "$WORK/container-dpkg-status.orig"
   cp /input/dpkg-status /var/lib/dpkg/status
   echo "production-dpkg-status" >"$WORK/resolution-basis"

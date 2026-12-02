@@ -92,7 +92,7 @@ sign_repo() { # lists_dir prefix comp debs...
   gpg --batch --yes --quiet --clearsign --output "$dir/${pre}_InRelease" "$T/Release"
 }
 make_bundle() { # name -> $T/<name>/nginx-test
-  local B=$T/$1/nginx-test; rm -rf "$T/$1"; mkdir -p "$B"/{packages/dependencies,rollback-packages,keys,metadata/apt-lists,scripts}
+  local B=$T/$1/nginx-test; rm -rf "${T:?}/$1"; mkdir -p "$B"/{packages/dependencies,rollback-packages,keys,metadata/apt-lists,scripts}
   cp "$T"/new/nginx_*.deb "$B/packages/"; cp "$T"/new/deps/*.deb "$B/packages/dependencies/"; cp "$T"/old/*.deb "$B/rollback-packages/"
   cp "$T/key.asc" "$B/keys/nginx_signing.key"
   sign_repo "$B/metadata/apt-lists" nginx.org_packages_ubuntu_dists_resolute nginx "$B"/packages/nginx_*.deb

@@ -58,7 +58,7 @@ wrapper: `TARGET_UBUNTU=24.04 docker compose build && TARGET_UBUNTU=24.04 docker
 
 | Concern | How it is handled |
 |---|---|
-| Authenticity | Signing key must contain the pinned fingerprint `573BFD6B…BF62` (hard-coded in `installer/lib.sh`, published on nginx.org). Every `.deb` hash is checked against the repository `InRelease`/`Packages` indexes shipped in the bundle, **re-verified on production** (nginx key; Ubuntu debs against production's own `ubuntu-archive-keyring`). `SHA256SUMS` only detects corruption/edits. |
+| Authenticity | Follows nginx.org's documented procedure: the downloaded key file must contain the published anchor fingerprint `573BFD6B…BF62` (hard-coded in `installer/lib.sh`). nginx notes the file also holds the *other* keys that sign packages (the repo is currently signed by key `…2FD21310B49F6B46`), so by default all keys in the file form the keyring and the build log lists each one. For strict, repeatable builds set `NGINX_SIGNER_FPRS` (full fingerprint of the signer, verified by you) in `config/nginx-repository.conf`. Every `.deb` hash is checked against the repository `InRelease`/`Packages` indexes shipped in the bundle, **re-verified on production** (nginx key; Ubuntu debs against production's own `ubuntu-archive-keyring`). `SHA256SUMS` only detects corruption/edits. |
 | Wrong OS/arch | The container *is* the target release/amd64; the release is written into the bundle and the installer refuses any other OS. |
 | Unrelated upgrades | Install uses **only** the bundled local repo. The simulated transaction is rejected if anything other than `nginx` is upgraded, any package is downgraded, an unexpected package is added, or anything but `nginx*` is removed. Done at build time **and** again on production. |
 | Config & certs | Full backup (0700, never overwritten), verified with `tar --diff`; dpkg runs with `--force-confold`; afterwards `/etc/nginx` is compared with the backup — changed/missing files are restored, package-added files are quarantined (`--keep-new-config-files` to keep). Certificate/key content, mode and owner are compared. |
@@ -75,8 +75,8 @@ AC-11 backup self-verification · AC-12 `rollback.sh` (+ tested, see below).
 
 ## Test status — read this
 
-Run and **passing** in this project's sandbox: `tests/unit.sh` (signature chain incl. tamper/untrusted-key cases, transaction policy) and
-`tests/e2e-sandbox.sh` (30 checks of the real installer/rollback scripts against fake packages: tampered bundle refused, dry-run, upgrade, config/key/permission preservation, idempotence, rollback, unsafe dependency upgrade refused, broken config refused).
+Run and **passing** in this project's sandbox: `tests/unit.sh` (20 checks: signature chain incl. tamper/untrusted-key/multi-key cases, transaction policy) and
+`tests/builder-verify-sandbox.sh` (7 checks of the build-time safety gate: modified package, unsafe upgrade, forged signature) and `tests/e2e-sandbox.sh` (30 checks of the real installer/rollback scripts against fake packages: tampered bundle refused, dry-run, upgrade, config/key/permission preservation, idempotence, rollback, unsafe dependency upgrade refused, broken config refused).
 
 **Not run yet** (needs your UAT, no Docker/internet here): the Docker builder against the live nginx.org repo (for any release — 26.04 and the other releases alike), and `tests/test-bundle-in-container.sh`. The real nginx.org package's behaviour
 (see assumptions) is therefore unconfirmed until M6 passes — do not skip M6.
@@ -85,7 +85,8 @@ Run and **passing** in this project's sandbox: `tests/unit.sh` (signature chain 
 
 * The nginx.org `nginx` package conflicts with/replaces Ubuntu's `nginx-common`. If so, the transaction shows `Remv nginx-common` (allowed by policy). If it does not, dpkg may report a file conflict and the installer stops before any change is made.
 * nginx.org ships its own `nginx.conf`, `mime.types`, `conf.d/default.conf`, a different `nginx.service` and a `nginx` user. Your `nginx.conf` is kept; `conf.d/default.conf` is quarantined; the **systemd unit file itself is the nginx.org one** (your overrides in `/etc/systemd/system/nginx.service.d` are kept); worker user stays whatever your `nginx.conf` says (`www-data`); `/etc/logrotate.d/nginx` may be replaced by the package's (kept in the backup).
-* The nginx.org signing key expires **2027-05-24** (per nginx.org); rebuild/refresh after key rotation. If nginx.org signs the repo with another key the build stops and tells you; add its fingerprint to `NGINX_KEY_FPRS_PINNED` only after checking nginx.org.
+* nginx.org rotates its package-signing key about every two years. A new signer inside the same key file is picked up automatically; if the file ever stops containing the anchor fingerprint the build refuses and you must re-check nginx.org's published fingerprint before changing `NGINX_KEY_FPRS_PINNED`.
+* `--prod-state` must come from the server you are building for. The builder compares libc6 with the image and refuses a state file from a different Ubuntu release.
 * The old Ubuntu `.deb`s are fetched from the Ubuntu mirror; if the installed build was superseded there, the build warns and production must still have the files in `/var/cache/apt/archives` (otherwise preflight refuses, unless `--allow-no-rollback-debs`).
 * Downtime: expect a short restart; schedule a window. After upgrading, consider `apt-mark hold nginx` so a future online `apt upgrade` does not swap packaging back.
 

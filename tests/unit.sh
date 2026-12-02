@@ -43,6 +43,23 @@ printf 'Package: foo\nVersion: 1\nSHA256: %s\n' "$H" >"$T/lists/nginx.org_packag
 mkrelease "$(sha256_of "$T/lists/nginx.org_packages_ubuntu_dists_resolute_nginx_binary-amd64_Packages")"
 tn "release signed by untrusted key rejected" bash -c "$(declare -f die info ok warn sha256_of verify_index_chain _ts); UBUNTU_KEYRING='$T/ubuntu-test.gpg'; verify_index_chain '$T/lists' '$T/nginx.gpg' '$T/v3.txt'"
 
+# ---- nginx.org-style key file: anchor key + a SEPARATE key that actually signs the repo ----------------
+export GNUPGHOME=$T/gnupg3; mkdir -m 700 "$GNUPGHOME"
+gpg --batch --quiet --passphrase '' --quick-gen-key "anchor <a@example.com>" rsa2048 sign never 2>/dev/null
+gpg --batch --quiet --passphrase '' --quick-gen-key "signer <s@example.com>" rsa2048 sign never 2>/dev/null
+ANCHOR=$(gpg --batch --with-colons --list-keys anchor 2>/dev/null | awk -F: '$1=="fpr"{print $10; exit}')
+SIGNER=$(gpg --batch --with-colons --list-keys signer 2>/dev/null | awk -F: '$1=="fpr"{print $10; exit}')
+gpg --batch --export --armor >"$T/both.asc"
+printf 'Package: foo\nVersion: 1\nSHA256: %s\n' "$H" >"$T/lists/nginx.org_packages_ubuntu_dists_resolute_nginx_binary-amd64_Packages"
+mkrelease "$(sha256_of "$T/lists/nginx.org_packages_ubuntu_dists_resolute_nginx_binary-amd64_Packages")"
+gpg --batch --yes --quiet --local-user "$SIGNER" --clearsign --output "$T/lists/nginx.org_packages_ubuntu_dists_resolute_InRelease" "$T/Release"
+NGINX_KEY_FPRS_PINNED=("$ANCHOR"); NGINX_SIGNER_FPRS=""
+t  "default mode: repo signed by non-anchor key from the same key file verifies" bash -c "$(declare -f die info ok warn sha256_of prepare_keyring verify_index_chain _ts); NGINX_KEY_FPRS_PINNED=($ANCHOR); UBUNTU_KEYRING='$T/ubuntu-test.gpg'; prepare_keyring '$T/both.asc' '$T/both.gpg' && verify_index_chain '$T/lists' '$T/both.gpg' '$T/v4.txt'"
+tn "strict mode with only the anchor key rejects that repo" bash -c "$(declare -f die info ok warn sha256_of prepare_keyring verify_index_chain _ts); NGINX_KEY_FPRS_PINNED=($ANCHOR); NGINX_SIGNER_FPRS=$ANCHOR; UBUNTU_KEYRING='$T/ubuntu-test.gpg'; prepare_keyring '$T/both.asc' '$T/s.gpg' && verify_index_chain '$T/lists' '$T/s.gpg' '$T/v5.txt'"
+t  "strict mode with the real signer pinned accepts it" bash -c "$(declare -f die info ok warn sha256_of prepare_keyring verify_index_chain _ts); NGINX_KEY_FPRS_PINNED=($ANCHOR); NGINX_SIGNER_FPRS=$SIGNER; UBUNTU_KEYRING='$T/ubuntu-test.gpg'; prepare_keyring '$T/both.asc' '$T/s2.gpg' && verify_index_chain '$T/lists' '$T/s2.gpg' '$T/v6.txt'"
+tn "key file without the anchor fingerprint is rejected" bash -c "$(declare -f die info ok warn prepare_keyring _ts); NGINX_KEY_FPRS_PINNED=(0000000000000000000000000000000000000000); prepare_keyring '$T/both.asc' '$T/x.gpg'"
+NGINX_KEY_FPRS_PINNED=("$FPR")
+
 # ---- transaction policy -----------------------------------------------------------------------------
 printf 'nginx\nlibfoo\n' >"$T/bundled"; : >"$T/noup"
 RM='^(nginx|nginx-common|nginx-core)$'

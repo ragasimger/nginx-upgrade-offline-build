@@ -13,6 +13,7 @@ services:
     environment:
       TARGET_UBUNTU: "${TARGET_UBUNTU:-26.04}"
       NGINX_VERSION: "${NGINX_VERSION:-}"
+      NGINX_SIGNER_FPRS: "${NGINX_SIGNER_FPRS:-}"
       OLD_NGINX_VERSION: "${OLD_NGINX_VERSION:-}"
       HOST_UID: "${HOST_UID:-1000}"
       HOST_GID: "${HOST_GID:-1000}"

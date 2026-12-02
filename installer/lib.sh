@@ -23,27 +23,45 @@ require_cmds() {
 sha256_of() { sha256sum "$1" | awk '{print $1}'; }
 
 # prepare_keyring ARMORED_KEY OUT_KEYRING
-# Imports the key file into a throw-away keyring, requires at least one pinned
-# fingerprint to be present, and exports ONLY the pinned key(s) to OUT_KEYRING.
+# Follows nginx.org's documented procedure: the downloaded key file must contain the published
+# anchor fingerprint (NGINX_KEY_FPRS_PINNED); nginx notes the file also holds the other keys that
+# actually sign the repository, so by default ALL keys of the file become the verification keyring.
+# STRICT mode: if NGINX_SIGNER_FPRS (space-separated full fingerprints) is set, ONLY those keys are
+# exported - use it once you have verified the signer's fingerprint yourself.
+# Every key found is printed so the operator can see exactly what is trusted.
 prepare_keyring() {
-  local key=$1 out=$2 gh present fpr pins=()
+  local key=$1 out=$2 gh present fpr pin_found=0
   gh=$(mktemp -d) && chmod 700 "$gh"
   gpg --homedir "$gh" --batch --quiet --import "$key" 2>/dev/null \
     || { rm -rf "$gh"; die "cannot import signing key file: $key"; }
   present=$(gpg --homedir "$gh" --batch --with-colons --fingerprint 2>/dev/null \
             | awk -F: '$1=="fpr"{print $10}')
   for fpr in "${NGINX_KEY_FPRS_PINNED[@]}"; do
-    grep -qx "$fpr" <<<"$present" && pins+=("$fpr")
+    grep -qx "$fpr" <<<"$present" && pin_found=1
   done
-  if ((${#pins[@]} == 0)); then
+  if ((pin_found == 0)); then
     rm -rf "$gh"
-    die "signing key file contains none of the pinned fingerprints (${NGINX_KEY_FPRS_PINNED[*]})"
+    die "signing key file does not contain the anchor fingerprint (${NGINX_KEY_FPRS_PINNED[*]}) - not the nginx.org key file"
   fi
+  local fp e uid d
+  while IFS='|' read -r fp e uid; do
+    d=never; [[ -n $e ]] && d=$(date -u -d "@$e" +%F 2>/dev/null || echo "$e")
+    printf '  key %s  expires %s  %s\n' "$fp" "$d" "$uid" >&2
+  done < <(gpg --homedir "$gh" --batch --with-colons --list-keys 2>/dev/null | awk -F: '
+    $1=="pub" {e=$7; st=1}
+    $1=="fpr" && st==1 {fp=$10; st=2}
+    $1=="uid" && st==2 {print fp "|" e "|" $10; st=0}')
   rm -f "$out"
-  gpg --homedir "$gh" --batch --export "${pins[@]}" >"$out" 2>/dev/null
+  if [[ -n ${NGINX_SIGNER_FPRS:-} ]]; then
+    # shellcheck disable=SC2086
+    gpg --homedir "$gh" --batch --export $NGINX_SIGNER_FPRS >"$out" 2>/dev/null
+    ok "strict mode: only configured signer key(s) trusted: $NGINX_SIGNER_FPRS"
+  else
+    gpg --homedir "$gh" --batch --export >"$out" 2>/dev/null
+    ok "signing key file accepted (anchor fingerprint present); all keys in it form the keyring"
+  fi
   rm -rf "$gh"
-  [[ -s $out ]] || die "failed to export pinned key(s)"
-  ok "signing key accepted, pinned fingerprint(s): ${pins[*]}"
+  [[ -s $out ]] || die "failed to export signing key(s)"
 }
 
 # verify_index_chain LISTS_DIR NGINX_KEYRING VERIFIED_PACKAGES_OUT

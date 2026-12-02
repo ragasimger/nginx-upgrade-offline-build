@@ -148,7 +148,7 @@ if command -v openssl >/dev/null 2>&1; then
 fi
 : >"$B/baseline-endpoints.txt"
 if command -v curl >/dev/null 2>&1 && [[ -s $BUNDLE_ROOT/verify-urls.txt ]]; then
-  while read -r u e ip; do printf '%s\t%s\n' "$u" "$(probe_url "$u" "$ip")" >>"$B/baseline-endpoints.txt"; done < <(read_urls "$BUNDLE_ROOT/verify-urls.txt")
+  while read -r u _ ip; do printf '%s\t%s\n' "$u" "$(probe_url "$u" "$ip")" >>"$B/baseline-endpoints.txt"; done < <(read_urls "$BUNDLE_ROOT/verify-urls.txt")
 fi
 
 was_active=no; systemctl is-active --quiet nginx && was_active=yes

@@ -20,7 +20,8 @@ while (($#)); do
   shift
 done
 [[ $UBUNTU =~ ^[0-9]{2}\.[0-9]{2}$ ]] || { echo "--ubuntu is required, e.g. --ubuntu 24.04" >&2; usage; }
-export TARGET_UBUNTU=$UBUNTU HOST_UID=$(id -u) HOST_GID=$(id -g)
+HOST_UID=$(id -u); HOST_GID=$(id -g)
+export TARGET_UBUNTU=$UBUNTU HOST_UID HOST_GID
 PS_DIR=$(mktemp -d); trap 'rm -rf "$PS_DIR"' EXIT; chmod 755 "$PS_DIR"
 if [[ -n $STATE ]]; then
   [[ -r $STATE ]] || { echo "cannot read $STATE" >&2; exit 1; }
