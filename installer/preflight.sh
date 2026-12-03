@@ -93,6 +93,13 @@ if [[ -x $NGINX_BIN && -f /etc/nginx/nginx.conf ]]; then
   else sed 's/^/        /' "$TMP/nginx-t.log" >&2; fail "current nginx configuration is INVALID - fix before upgrading"; fi
 else info "no existing nginx binary/config to test - skipped"; fi
 
+# distro (non-nginx.org) packages that the official build replaces
+mods=$(installed_nginx_pkgs | awk '$1 ~ /^(libnginx-mod-|nginx-(core|full|light|extras))/ {print $1}' | tr '\n' ' ')
+if [[ -n $mods ]]; then
+  note "distro nginx packages will be replaced by the official build: $mods"
+  note "  config files are preserved; module-load links for removed modules are disabled (stream/mail are built in). If your config uses directives of a removed module, nginx -t fails after the upgrade and the previous version is restored automatically."
+fi
+
 # rollback readiness: exact old .debs must exist (bundle or apt cache)
 missing=0
 while read -r p v; do

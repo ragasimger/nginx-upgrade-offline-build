@@ -4,8 +4,9 @@
 #   bash tests/test-failure-modes-in-container.sh output/nginx-<ver>-ubuntu24.04-amd64.tar.gz
 set -euo pipefail
 ARCHIVE=$(readlink -f "${1:?usage: $0 path/to/nginx-...tar.gz}")
+ARCH=$(basename "$ARCHIVE" | sed -n 's/.*-\(amd64\|arm64\)\.tar\.gz/\1/p'); ARCH=${ARCH:-amd64}
 REL=$(basename "$ARCHIVE" | sed -n 's/.*-ubuntu\([0-9][0-9]\.[0-9][0-9]\)-.*/\1/p')
-docker run --rm -i -e DEBUG_LOGS=${DEBUG_LOGS:-} --platform linux/amd64 --network=bridge -v "$ARCHIVE:/in/bundle.tar.gz:ro" "ubuntu:$REL" bash -s <<'INSIDE'
+docker run --rm -i -e DEBUG_LOGS=${DEBUG_LOGS:-} --platform linux/$ARCH --network=bridge -v "$ARCHIVE:/in/bundle.tar.gz:ro" "ubuntu:$REL" bash -s <<'INSIDE'
 set -uo pipefail
 export DEBIAN_FRONTEND=noninteractive
 printf '#!/bin/sh\nexit 101\n' >/usr/sbin/policy-rc.d; chmod +x /usr/sbin/policy-rc.d
@@ -39,12 +40,16 @@ EOT
   ln -sf ../sites-available/app /etc/nginx/sites-enabled/app
   echo 'server { listen 8081; location / { return 200 "conf.d"; } }' >/etc/nginx/conf.d/extra.conf
   echo "# local customisation" >>/etc/nginx/nginx.conf
+  # Ubuntu 22.04 ships stream/mail as dynamic modules (libnginx-mod-*): use one, like a real config would
+  if [[ -e /etc/nginx/modules-enabled/50-mod-stream.conf ]]; then
+    echo 'stream { server { listen 9000; proxy_pass 127.0.0.1:8080; } }' >>/etc/nginx/nginx.conf
+  fi
 }
 reset_to_old() { rm -f /run/fake-nginx-down /etc/apt/apt.conf.d/99inject; rm -rf /var/backups/nginx-upgrade /etc/nginx.upgrade-failed-*
-  apt-get purge -y -qq nginx nginx-common >/dev/null 2>&1; rm -rf /etc/nginx
+  apt-get purge -y -qq nginx nginx-common nginx-core 'libnginx-mod-*' >/dev/null 2>&1; rm -rf /etc/nginx
   apt-get install -y -qq --allow-downgrades "nginx=$OLD_NGINX_VERSION" "nginx-common=$OLD_NGINX_VERSION" >/dev/null 2>&1 || true
   mkcfg; }
-snap() { (cd /etc && find nginx letsencrypt -type f -exec sha256sum {} + ; find nginx letsencrypt -type l -printf '%p -> %l\n') | LC_ALL=C sort; }
+snap() { (cd /etc && find nginx letsencrypt -type f -exec sha256sum {} + ; find nginx letsencrypt -type l -printf '%p -> %l\n') | grep -v 'nginx/modules-enabled/' | LC_ALL=C sort; }
 same() { diff <(echo "$1") <(snap) >/dev/null; }
 good() { nginx -t && [[ $(dpkg-query -W -f='${Version}' nginx) == "$OLD_NGINX_VERSION" ]]; }
 
@@ -53,7 +58,7 @@ mkcfg; before=$(snap)
 dpkg-query -W -f='${Package} ${Version}\n' | sort >/tmp/pk.before
 bash scripts/install.sh --yes --skip-verify >/tmp/s1.log 2>&1; rc=$?
 dpkg-query -W -f='${Package} ${Version}\n' | sort >/tmp/pk.after
-t "ONLY nginx changed (nginx upgraded, nginx-common removed, nothing else touched)" bash -c "diff /tmp/pk.before /tmp/pk.after | grep '^[<>]' | awk '{print \$2}' | sort -u | grep -vxE 'nginx|nginx-common' | wc -l | grep -qx 0"
+t "ONLY the nginx family changed (nginx upgraded; distro nginx-common/-core/libnginx-mod-* replaced; nothing else touched)" bash -c "diff /tmp/pk.before /tmp/pk.after | grep '^[<>]' | awk '{print \$2}' | sort -u | grep -vxE 'nginx|nginx-common|nginx-core|libnginx-mod-[a-z0-9.+-]+' | wc -l | grep -qx 0"
 diff /tmp/pk.before /tmp/pk.after | grep '^[<>]' | sed 's/^/      pkg change: /' 
 t "install succeeds" test $rc -eq 0
 t "config + certs identical after upgrade" same "$before"
@@ -141,7 +146,7 @@ t "old version restored" good
 t "config identical after rollback" same "$before"
 
 echo "== S8 fresh server: nginx NOT installed, no /etc/nginx -> install proceeds; rollback returns to 'no nginx'"
-reset_to_old; apt-get purge -y -qq nginx nginx-common >/dev/null 2>&1; rm -rf /etc/nginx /var/backups/nginx-upgrade
+reset_to_old; apt-get purge -y -qq nginx nginx-common nginx-core 'libnginx-mod-*' >/dev/null 2>&1; rm -rf /etc/nginx /var/backups/nginx-upgrade
 bash scripts/install.sh --yes --skip-verify >/tmp/s8.log 2>&1; rc=$?
 t "install succeeds" test $rc -eq 0
 t "log says fresh installation" grep -q "fresh installation" /tmp/s8.log
@@ -175,7 +180,7 @@ t "existing files still there after rollback" bash -c "[[ \"\$(sha256sum /etc/ng
 
 echo "== S11 nginx NOT installed but a config exists in /etc/nginx -> install proceeds, config preserved"
 reset_to_old; before=$(snap); cp -a /etc/nginx /tmp/etc-nginx-ref
-apt-get remove -y -qq nginx nginx-common >/dev/null 2>&1   # remove keeps /etc/nginx (conffiles), binary is gone
+apt-get remove -y -qq nginx nginx-common nginx-core 'libnginx-mod-*' >/dev/null 2>&1   # remove keeps /etc/nginx (conffiles), binary is gone
 rm -rf /var/backups/nginx-upgrade
 bash scripts/install.sh --yes --skip-verify >/tmp/s11.log 2>&1; rc=$?
 [[ ${DEBUG_LOGS:-} ]] && tail -25 /tmp/s11.log

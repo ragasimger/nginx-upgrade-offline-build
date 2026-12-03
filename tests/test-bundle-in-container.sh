@@ -5,9 +5,10 @@
 #   bash tests/test-bundle-in-container.sh output/nginx-1.30.8-ubuntu26.04-amd64.tar.gz
 set -euo pipefail
 ARCHIVE=$(readlink -f "${1:?usage: $0 path/to/nginx-...tar.gz}")
+ARCH=$(basename "$ARCHIVE" | sed -n 's/.*-\(amd64\|arm64\)\.tar\.gz/\1/p'); ARCH=${ARCH:-amd64}
 REL=$(basename "$ARCHIVE" | sed -n 's/.*-ubuntu\([0-9][0-9]\.[0-9][0-9]\)-.*/\1/p')
 [[ -n $REL ]] || { echo "cannot read Ubuntu release from archive name"; exit 1; }
-docker run --rm -i --platform linux/amd64 --network=bridge \
+docker run --rm -i --platform linux/$ARCH --network=bridge \
   -v "$ARCHIVE:/in/bundle.tar.gz:ro" \
   "ubuntu:$REL" bash -s <<'INSIDE'
 set -euo pipefail

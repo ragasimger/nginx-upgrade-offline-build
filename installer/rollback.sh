@@ -72,7 +72,7 @@ rollback_packages() {
     cat "$SIM" >&2; warn "rollback transaction cannot be satisfied from local files"; rm -rf "$RB"; return 1
   fi
   grep -E '^(Inst|Remv)' "$SIM" | sed 's/^/  /'
-  if ! analyze_transaction "$SIM" "${ALLOWED_REMOVE_REGEX:-^nginx(-common|-core)?$}" "$RB/names" "$RB/none" "$RB/names"; then
+  if ! analyze_transaction "$SIM" "${ALLOWED_REMOVE_REGEX:-^(nginx|nginx-common|nginx-core|nginx-full|nginx-light|nginx-extras|nginx-doc|libnginx-mod-[a-z0-9.+-]+)$}" "$RB/names" "$RB/none" "$RB/names"; then
     warn "REJECTED: rollback transaction would touch unrelated packages"; rm -rf "$RB"; return 1
   fi
   export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l

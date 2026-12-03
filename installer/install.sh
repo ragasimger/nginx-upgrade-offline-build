@@ -269,6 +269,27 @@ snapshot_tree /etc/nginx "$STATE/post"
 export LC_ALL=C
 { comm -23 "$B/etc-nginx.meta" "$STATE/post.meta" | awk -F'\t' '$2=="f"||$2=="l"||$2=="d"{print $1}'
   comm -23 "$B/etc-nginx.sha"  "$STATE/post.sha"  | sed 's/^[0-9a-f]\{64\}  //'; } | sort -u >"$STATE/restore.lst"
+# Module-enable links (Ubuntu's /etc/nginx/modules-enabled/*.conf -> /usr/share/nginx/modules-available/...) whose
+# target was removed together with the replaced distro module package must NOT come back as dangling links:
+# nginx would fail to start on them. They are left out, listed in $B/disabled-modules.txt and reported.
+: >"$B/disabled-modules.txt"
+if [[ -s $STATE/restore.lst ]]; then
+  : >"$STATE/restore.keep"
+  while IFS= read -r f; do
+    tgt=$(awk -F'\t' -v p="$f" '$1==p && $2=="l"{print $5; exit}' "$B/etc-nginx.meta")
+    if [[ -n $tgt ]]; then
+      [[ $tgt == /* ]] || tgt="$(dirname "$f")/$tgt"
+      if [[ ! -e $tgt ]]; then printf '%s -> %s\n' "$f" "$tgt" >>"$B/disabled-modules.txt"; continue; fi
+    fi
+    printf '%s\n' "$f" >>"$STATE/restore.keep"
+  done <"$STATE/restore.lst"
+  mv "$STATE/restore.keep" "$STATE/restore.lst"
+fi
+if [[ -s $B/disabled-modules.txt ]]; then
+  warn "these module links were NOT restored because the module package they point to is replaced by the official build"
+  warn "(stream/mail are built into the official binary; other modules need an nginx.org nginx-module-* package):"
+  sed 's/^/    /' "$B/disabled-modules.txt" >&2
+fi
 if [[ -s $STATE/restore.lst ]]; then
   warn "package scripts changed/removed these config files; restoring from backup:"; sed 's/^/    /' "$STATE/restore.lst" >&2
   sed 's#^/##' "$STATE/restore.lst" >"$STATE/restore-members.lst"

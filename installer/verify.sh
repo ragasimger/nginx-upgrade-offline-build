@@ -91,7 +91,11 @@ else pass "no emerg/alert/crit entries in recent logs"; fi
 HAD_DIR=1; ((HAVE_BASE)) && load_env "$BACKUP_DIR/state.env"
 if ((HAVE_BASE)) && [[ ${HAD_DIR:-1} == 1 ]]; then
   snapshot_tree /etc/nginx "$TMP/now"
-  old_only=$( (LC_ALL=C comm -23 "$BACKUP_DIR/etc-nginx.meta" "$TMP/now.meta"; LC_ALL=C comm -23 "$BACKUP_DIR/etc-nginx.sha" "$TMP/now.sha") | head -20)
+  old_only=$( (LC_ALL=C comm -23 "$BACKUP_DIR/etc-nginx.meta" "$TMP/now.meta"; LC_ALL=C comm -23 "$BACKUP_DIR/etc-nginx.sha" "$TMP/now.sha") | head -200)
+  if [[ -s $BACKUP_DIR/disabled-modules.txt ]]; then   # deliberately not restored (replaced distro modules)
+    old_only=$(printf '%s\n' "$old_only" | grep -vFf <(cut -d' ' -f1 "$BACKUP_DIR/disabled-modules.txt") | head -20 || true)
+    note_dm=$(wc -l <"$BACKUP_DIR/disabled-modules.txt"); warn "NOTE  $note_dm distro module link(s) intentionally disabled (see $BACKUP_DIR/disabled-modules.txt)"
+  fi
   new_only=$( (LC_ALL=C comm -13 "$BACKUP_DIR/etc-nginx.meta" "$TMP/now.meta") | head -20)
   if [[ -z $old_only && -z $new_only ]]; then pass "/etc/nginx identical to pre-upgrade backup (content, mode, owner)"
   elif [[ -z $old_only ]]; then warn "NOTE  /etc/nginx has additional entries (e.g. kept package files):"; echo "$new_only" | sed 's/^/        /' >&2; pass "no existing configuration was altered"

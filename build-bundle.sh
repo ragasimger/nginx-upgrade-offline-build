@@ -14,6 +14,7 @@ while (($#)); do
     --nginx) export NGINX_VERSION=${2:?}; shift ;;
     --prod-state) STATE=${2:?}; shift ;;
     --old-version) export OLD_NGINX_VERSION=${2:?}; shift ;;
+    --arch) export TARGET_ARCH=${2:?}; shift ;;       # amd64 (default) or arm64: must match the production server
     -h|--help) usage 0 ;;
     *) echo "unknown option: $1" >&2; usage ;;
   esac
@@ -26,7 +27,8 @@ docker info >/dev/null 2>&1 || { echo "cannot talk to the Docker daemon - is it 
 # The builder always runs as linux/amd64 (production arch). On a non-amd64 host (Apple Silicon, ARM
 # Linux) that needs emulation: Docker Desktop has it built in; on Linux run once:
 #   docker run --privileged --rm tonistiigi/binfmt --install amd64
-case "$(uname -m)" in x86_64|amd64) ;; *) echo "NOTE: $(uname -m) host - building the amd64 bundle under emulation (slower)." >&2 ;; esac
+want=${TARGET_ARCH:-amd64}; case "$(uname -m)" in x86_64) have=amd64 ;; aarch64|arm64) have=arm64 ;; *) have=$(uname -m) ;; esac
+[[ $have == "$want" ]] || echo "NOTE: $have host - building the $want bundle under emulation (slower; newest Ubuntu releases may not run under every emulator - use a native $want host if the build fails with 'Function not implemented')." >&2
 HOST_UID=$(id -u); HOST_GID=$(id -g)
 export TARGET_UBUNTU=$UBUNTU HOST_UID HOST_GID
 PS_DIR=$(mktemp -d); trap 'rm -rf "$PS_DIR"' EXIT; chmod 755 "$PS_DIR"
