@@ -2,6 +2,7 @@
 # One command per production server. Runs on ANY host with Docker + internet (UAT's own OS is irrelevant):
 #   ./build-bundle.sh --ubuntu 24.04 [--prod-state path/to/dpkg-status] [--nginx latest|1.30.8]
 #                     [--old-version 1.24.0-2ubuntu7.x]   (only when --prod-state is not given)
+#                     [--arch amd64|arm64]                (must match the production server; default amd64)
 # The bundle is built inside an ubuntu:<release> container matching that production server and is
 # written to output/nginx-<ver>-ubuntu<release>-amd64.tar.gz
 set -euo pipefail

@@ -172,6 +172,75 @@ In every case the current `/etc/nginx` is moved to `/etc/nginx.upgrade-failed-<t
 
 ---
 
+## Options reference (every option the tools have)
+
+### `build-bundle.sh` `[UAT]`
+| Option | Meaning |
+|---|---|
+| `--ubuntu X.Y` | **Required.** Ubuntu release of the production server (e.g. `24.04`). |
+| `--prod-state FILE` | dpkg status file from prod (`collect-prod-state.sh`). Recommended: dependencies are resolved against prod's real package set and the exact installed nginx packages are bundled for rollback. |
+| `--nginx latest\|X.Y.Z` | Target version. Default `latest` = newest stable on nginx.org. Pin e.g. `1.30.8` for repeatable builds. |
+| `--old-version V` | Only when no `--prod-state`: the currently installed Ubuntu nginx version (for rollback packages). |
+| `--arch amd64\|arm64` | Architecture of the production server. Default `amd64`. Building a non-native arch runs under emulation (slower). |
+
+Environment overrides (set before running, or edit `config/nginx-repository.conf`):
+`NGINX_REPO_URL` (default stable repo; use `https://nginx.org/packages/mainline/ubuntu` for mainline) ·
+`NGINX_SIGNER_FPRS` (strict mode: only these full key fingerprints may sign the repo) ·
+`OLD_NGINX_PACKAGES` · `ALLOWED_UPGRADES` (extra packages besides nginx that may be upgraded; default none) ·
+`ALLOWED_REMOVE_REGEX` (distro nginx packages that may be removed: `nginx`, `nginx-common`, `nginx-core/full/light/extras/doc`, `libnginx-mod-*`).
+
+### `scripts/install.sh` `[PROD]`
+| Option | Meaning |
+|---|---|
+| `--dry-run` | Preflight + simulated transaction only. Changes nothing, takes no backup. **Always run this first.** |
+| `--yes`, `-y` | Do not ask for the `YES` confirmation (needed when there is no terminal). |
+| `--backup-copy-to DIR` | Also store a second, verified copy of the backup in `DIR` (use another disk/mount). The install aborts before any change if the copy cannot be verified. |
+| `--no-auto-rollback` | On failure after changes began, do **not** restore automatically (default: restore previous version + config automatically). |
+| `--auto-rollback` | Explicitly enable automatic restore (already the default). |
+| `--keep-new-config-files` | Keep config files the new package adds (default when upgrading: quarantine them in the backup so your config is unchanged). |
+| `--skip-verify` | Skip the post-install checks (TLS, endpoints, ports). Not recommended on prod. |
+| `--allow-no-rollback-debs` | Proceed even if the exact old `.deb`s are unavailable. The config is still backed up, but packages cannot be rolled back automatically. |
+| `-h`, `--help` | Usage. |
+
+Environment: `MIN_FREE_MB` (preflight free-space threshold per filesystem, default `500`).
+
+### `scripts/rollback.sh` `[PROD]`
+| Option | Meaning |
+|---|---|
+| *(none)* | Restore previous packages **and** config from the latest backup. |
+| `BACKUP_DIR` | Use a specific backup (`/var/backups/nginx-upgrade/<ts>`). |
+| `--config-only` | Restore only `/etc/nginx`, config-referenced certs/keys and systemd/logrotate files; packages untouched. |
+| `--yes`, `-y` | No confirmation prompt. |
+| `--list` | List backups and their status (`IN-PROGRESS`, `FINISHED`, `ROLLED-BACK`). |
+
+### Other scripts
+| Script | Use |
+|---|---|
+| `scripts/preflight.sh` `[PROD]` | Read-only checks (also run by `install.sh`). Safe to run alone any time. |
+| `scripts/verify.sh [--backup-dir DIR]` `[PROD]` | Re-run the post-install verification against a backup baseline. |
+| `installer/collect-prod-state.sh [OUT]` `[PROD]` | Copy `/var/lib/dpkg/status` for the UAT build (`--prod-state`). |
+| `tests/test-bundle-in-container.sh ARCHIVE` `[UAT]` | Real upgrade + rollback in a throw-away container. |
+| `tests/test-failure-modes-in-container.sh ARCHIVE` `[UAT]` | 59 checks: failures at every stage, missing nginx/config, no systemd. |
+| `tests/e2e-sandbox.sh` | Fake packages; **wipes `/etc/nginx`** - disposable VM/container only (`I_AM_IN_A_DISPOSABLE_VM=yes`). |
+
+### Typical command lines
+```bash
+# build for the usual case, then for pinned/other variants
+./build-bundle.sh --ubuntu 24.04 --prod-state ./ntag-dpkg-status
+./build-bundle.sh --ubuntu 24.04 --prod-state ./ntag-dpkg-status --nginx 1.30.8
+./build-bundle.sh --ubuntu 22.04 --prod-state ./other-dpkg-status --arch amd64
+NGINX_REPO_URL=https://nginx.org/packages/mainline/ubuntu ./build-bundle.sh --ubuntu 24.04 --prod-state ./ntag-dpkg-status
+
+# prod
+bash scripts/install.sh --dry-run
+bash scripts/install.sh --backup-copy-to /mnt/other-disk/nginx-backups          # interactive, recommended
+bash scripts/install.sh --yes --backup-copy-to /mnt/other-disk/nginx-backups    # unattended (e.g. over a runbook)
+bash scripts/install.sh --no-auto-rollback                                      # you want to inspect before restoring
+bash scripts/rollback.sh --list ; bash scripts/rollback.sh ; bash scripts/rollback.sh --config-only
+```
+
+---
+
 ## Quick reference
 
 ```

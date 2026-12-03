@@ -22,8 +22,9 @@ and auto-detects the exact installed nginx builds to keep for rollback — no ve
 ./build-bundle.sh --ubuntu 24.04 --prod-state ./other-dpkg-status --nginx 1.30.8
 # -> output/nginx-1.30.8-ubuntu26.04-amd64.tar.gz (+ .sha256), output/nginx-1.30.8-ubuntu24.04-amd64.tar.gz ...
 ```
-Options: `--ubuntu` (required, the server's release) · `--prod-state` (recommended) · `--nginx` (version, default in
-`config/nginx-repository.conf`) · `--old-version` (only if you skip `--prod-state`). Put your middleware URLs in
+Options: `--ubuntu` (required, the server's release) · `--prod-state` (recommended) · `--nginx` (`latest` or a version) ·
+`--old-version` (only if you skip `--prod-state`) · `--arch amd64|arm64`. Full list of build, install and rollback options:
+see **UPGRADE-GUIDE.md** (step-by-step UAT/PROD procedure + options reference). Put your middleware URLs in
 `config/verify-urls.txt` first. Record the printed SHA-256 through a channel separate from the file.
 If nginx.org does not publish that release/version, the build stops with a clear message.
 
