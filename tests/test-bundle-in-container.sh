@@ -23,7 +23,7 @@ cat >/usr/local/bin/systemctl <<'EOS'
 #!/bin/bash
 case "${1:-}" in is-active) exit 3;; is-enabled) echo enabled;; show) echo 0;; *) exit 0;; esac
 EOS
-chmod +x /usr/local/bin/systemctl
+mkdir -p /run/systemd/system; chmod +x /usr/local/bin/systemctl
 # representative customisation
 mkdir -p /etc/nginx/ssl_files; openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj /CN=test \
   -keyout /etc/nginx/ssl_files/test.key -out /etc/nginx/ssl_files/test.crt 2>/dev/null; chmod 600 /etc/nginx/ssl_files/test.key

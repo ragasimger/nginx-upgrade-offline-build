@@ -46,6 +46,7 @@ EOF
 chmod +x "$FAKEBIN/systemctl"
 cp /bin/sleep "$FAKEBIN/nginx"   # processes whose comm is "nginx"
 export PATH="$FAKEBIN:$PATH"
+mkdir -p /run/systemd/system   # so installer/lib.sh uses the stubbed systemctl above (sandbox only)
 
 # ---------- helpers to build fake .debs -----------------------------------------------------
 mkdeb() { # name version arch "extra control lines" tree_dir out_dir

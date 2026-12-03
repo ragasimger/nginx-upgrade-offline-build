@@ -84,7 +84,24 @@ fi
 
 # --- Steps 1-6: preflight (root, archive integrity, OS/arch, disk, service, config) ---
 bash "$SCRIPT_DIR/preflight.sh" || die "preflight failed"
-PREV_VERSION=$(nginx_binary_version)
+# What exists today decides the mode (nothing here is an error; missing pieces just mean "install it"):
+HAD_PKG=0; HAD_DIR=0; HAD_CONF=0; CAN_PROBE=0
+if [[ -n $cur ]]; then HAD_PKG=1; fi
+if [[ -d /etc/nginx ]]; then HAD_DIR=1; fi
+if [[ -f /etc/nginx/nginx.conf ]]; then HAD_CONF=1; fi
+if ((HAD_CONF)) && [[ -x $NGINX_BIN ]]; then CAN_PROBE=1; fi
+if ((HAD_PKG && HAD_CONF)); then
+  info "mode: UPGRADE - nginx $cur and /etc/nginx/nginx.conf found; the existing configuration is preserved"
+elif ((HAD_PKG && HAD_DIR)); then
+  warn "mode: INSTALL - nginx $cur is installed but /etc/nginx/nginx.conf is missing; other files in /etc/nginx are kept, the package default nginx.conf is created"
+elif ((HAD_PKG)); then
+  warn "mode: INSTALL - nginx $cur is installed but /etc/nginx does not exist; the package default config is created"
+elif ((HAD_DIR)); then
+  warn "mode: INSTALL - nginx is not installed; the existing /etc/nginx content is kept, missing package files are added"
+else
+  info "mode: INSTALL - nginx is not installed and /etc/nginx does not exist (fresh installation)"
+fi
+PREV_VERSION=$(nginx_binary_version || true); : "${PREV_VERSION:=none}"
 
 # --- Steps 8-9: simulate against the bundled local repo only, reject unsafe changes ------
 STATE=$(mktemp -d /var/tmp/nginx-upgrade-apt.XXXXXX)
@@ -124,9 +141,14 @@ mkdir -m 700 "$BACKUP_DIR"
 B=$BACKUP_DIR
 info "Creating backup in $B"
 
-tar --numeric-owner -pczf "$B/nginx-config.tar.gz" -C / etc/nginx
-snapshot_tree /etc/nginx "$B/etc-nginx"
-ssl_files_hashes >"$B/ssl-files-sha256.txt"
+if ((HAD_DIR)); then
+  tar --numeric-owner -pczf "$B/nginx-config.tar.gz" -C / etc/nginx
+  snapshot_tree /etc/nginx "$B/etc-nginx"
+else
+  info "no /etc/nginx to back up (fresh installation)"
+  : >"$B/etc-nginx.meta"; : >"$B/etc-nginx.sha"
+fi
+{ ssl_files_hashes || true; } >"$B/ssl-files-sha256.txt"
 installed_nginx_pkgs >"$B/old-packages.txt"
 dpkg -l 'nginx' 'nginx-*' 'libnginx-mod-*' >"$B/nginx-package-list.txt" 2>&1 || true
 {
@@ -134,15 +156,18 @@ dpkg -l 'nginx' 'nginx-*' 'libnginx-mod-*' >"$B/nginx-package-list.txt" 2>&1 || 
   echo "== dpkg --verify"; dpkg --verify nginx nginx-common 2>&1 || true
 } >"$B/nginx-package-metadata.txt" 2>&1
 {
-  ls -l "$NGINX_BIN"; sha256sum "$NGINX_BIN"; "$NGINX_BIN" -V 2>&1; echo; ldd "$NGINX_BIN" 2>&1 || true
+  if [[ -x $NGINX_BIN ]]; then ls -l "$NGINX_BIN"; sha256sum "$NGINX_BIN"; "$NGINX_BIN" -V 2>&1 || true; echo; ldd "$NGINX_BIN" 2>&1 || true
+  else echo "nginx binary not installed"; fi
 } >"$B/nginx-binary-info.txt"
 {
   systemctl cat nginx 2>&1 || true; echo
   systemctl show nginx -p FragmentPath -p DropInPaths -p MainPID -p ActiveState -p UnitFileState 2>&1 || true
 } >"$B/nginx-systemd.txt"
-"$NGINX_BIN" -v >"$B/nginx-version.txt" 2>&1
-"$NGINX_BIN" -t >"$B/nginx-config-test.txt" 2>&1
-"$NGINX_BIN" -T >"$B/nginx-T.txt" 2>&1 || true
+if [[ -x $NGINX_BIN ]]; then "$NGINX_BIN" -v >"$B/nginx-version.txt" 2>&1 || true; else echo none >"$B/nginx-version.txt"; fi
+if ((CAN_PROBE)); then
+  "$NGINX_BIN" -t >"$B/nginx-config-test.txt" 2>&1 || true
+  "$NGINX_BIN" -T >"$B/nginx-T.txt" 2>&1 || true
+fi
 
 extras=()
 for f in /etc/systemd/system/nginx.service /etc/systemd/system/nginx.service.d /etc/logrotate.d/nginx /etc/default/nginx /etc/init.d/nginx /usr/share/nginx/html; do
@@ -158,7 +183,7 @@ if [[ -s $B/external-files.lst ]]; then
   info "also backed up $(wc -l <"$B/external-files.lst") config-referenced file(s) outside /etc/nginx"
 fi
 # Plain, directly usable copy of the config tree (restorable with nothing but cp/mv)
-cp -a /etc/nginx "$B/config-tree"
+if ((HAD_DIR)); then cp -a /etc/nginx "$B/config-tree"; fi
 # Recovery tooling + manual instructions travel WITH the backup (the bundle may be gone later)
 mkdir "$B/scripts"; install -m 0755 "$SCRIPT_DIR/lib.sh" "$SCRIPT_DIR/rollback.sh" "$B/scripts/"
 cat >"$B/RESTORE.txt" <<EOT
@@ -171,7 +196,7 @@ B) Config only (packages left as they are):
 C) By hand, no scripts:
      systemctl stop nginx
      mv /etc/nginx /etc/nginx.broken 2>/dev/null
-     tar --numeric-owner -xpzf $B/nginx-config.tar.gz -C /     # or: cp -a $B/config-tree /etc/nginx
+     [ -f $B/nginx-config.tar.gz ] && tar --numeric-owner -xpzf $B/nginx-config.tar.gz -C /   # (absent when /etc/nginx did not exist before)
      [ -f $B/external-files.tar.gz ] && tar --skip-old-files --numeric-owner -xpzf $B/external-files.tar.gz -C /
      dpkg -i $B/rollback-packages/*.deb                        # previous nginx packages
      nginx -t && systemctl start nginx
@@ -189,10 +214,10 @@ while read -r p v; do
 done <"$B/old-packages.txt"
 
 # pre-upgrade behavioural baselines (compared again by verify.sh)
-listening_ports >"$B/baseline-listening-ports.txt" || true
+{ listening_ports || true; } >"$B/baseline-listening-ports.txt"
 : >"$B/baseline-tls.txt"
-if command -v openssl >/dev/null 2>&1; then
-  while read -r p; do [[ -n $p ]] && tls_summary_line "$p" >>"$B/baseline-tls.txt"; done < <(ssl_listen_ports)
+if ((CAN_PROBE)) && command -v openssl >/dev/null 2>&1; then
+  while read -r p; do if [[ -n $p ]]; then tls_summary_line "$p" >>"$B/baseline-tls.txt"; fi; done < <(ssl_listen_ports)
 fi
 : >"$B/baseline-endpoints.txt"
 if command -v curl >/dev/null 2>&1 && [[ -s $BUNDLE_ROOT/verify-urls.txt ]]; then
@@ -207,6 +232,9 @@ WAS_ACTIVE="$was_active"
 WAS_ENABLED="$(systemctl is-enabled nginx 2>/dev/null || echo unknown)"
 PREV_VERSION="$PREV_VERSION"
 PREV_DEB_VERSION="$cur"
+HAD_PKG="$HAD_PKG"
+HAD_DIR="$HAD_DIR"
+HAD_CONF="$HAD_CONF"
 NEW_DEB_VERSION="$NGINX_DEB_VERSION"
 ALLOWED_REMOVE_REGEX="$ALLOWED_REMOVE_REGEX"
 EOF
@@ -215,8 +243,10 @@ EOF
 
 # verify the recovery point (AC-11)
 ( cd "$B" && sha256sum -c --quiet backup-manifest.txt ) || die "backup self-check failed (checksums)"
-tar --numeric-owner -dzf "$B/nginx-config.tar.gz" -C / || die "backup does not match /etc/nginx - aborting before any change"
-[[ $(tar -tzf "$B/nginx-config.tar.gz" | wc -l) == $(find /etc/nginx | wc -l) ]] || die "backup archive is incomplete"
+if ((HAD_DIR)); then
+  tar --numeric-owner -dzf "$B/nginx-config.tar.gz" -C / || die "backup does not match /etc/nginx - aborting before any change"
+  [[ $(tar -tzf "$B/nginx-config.tar.gz" | wc -l) == $(find /etc/nginx | wc -l) ]] || die "backup archive is incomplete"
+fi
 ok "backup verified: $B"
 if [[ -n $COPY_TO ]]; then
   mkdir -p "$COPY_TO" && cp -a "$B" "$COPY_TO/" && ( cd "$COPY_TO/$(basename "$B")" && sha256sum -c --quiet backup-manifest.txt ) \
@@ -229,7 +259,7 @@ export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l
 info "Installing verified packages from the local bundle"
 CHANGES_STARTED=1
 trap '' INT TERM HUP    # do not let Ctrl-C / signals interrupt dpkg mid-transaction
-apt-get "${LOCAL_APT_OPTS[@]}" -y -o Dpkg::Options::=--force-confold \
+apt-get "${LOCAL_APT_OPTS[@]}" -y -o Dpkg::Options::=--force-confold -o Dpkg::Options::=--force-confmiss \
   install "nginx=$NGINX_DEB_VERSION"
 [[ $(installed_version nginx) == "$NGINX_DEB_VERSION" ]] || die "nginx $NGINX_DEB_VERSION is not the installed version after install"
 ok "packages installed"
@@ -245,7 +275,9 @@ if [[ -s $STATE/restore.lst ]]; then
   tar --numeric-owner -xpzf "$B/nginx-config.tar.gz" -C / --overwrite --no-recursion -T "$STATE/restore-members.lst"
 fi
 comm -13 <(cut -f1 "$B/etc-nginx.meta" | sort) <(find /etc/nginx \( -type f -o -type l \) | sort) >"$STATE/added.lst"
-if [[ -s $STATE/added.lst ]]; then
+# Quarantine package-added files only when UPGRADING an existing install (the old config already had its own
+# copies). With no nginx installed, the existing config may rely on package files (mime.types, ...): keep them.
+if [[ -s $STATE/added.lst ]] && ((HAD_CONF && HAD_PKG)); then
   if ((KEEP_NEW)); then warn "package added config files (kept: --keep-new-config-files):"; sed 's/^/    /' "$STATE/added.lst" >&2
   else
     warn "package added config files that were not part of your configuration; quarantining to $B/package-added-config-files/"
@@ -258,7 +290,7 @@ unset LC_ALL
 
 # Integrity gate: every file/symlink that existed before MUST exist again with identical content.
 snapshot_tree /etc/nginx "$STATE/final"
-[[ -d /etc/nginx ]] || die "/etc/nginx is missing after the upgrade"
+[[ -d /etc/nginx && -f /etc/nginx/nginx.conf ]] || die "/etc/nginx/nginx.conf is missing after the installation"
 missing=$(comm -23 "$B/etc-nginx.sha" "$STATE/final.sha" | wc -l)
 ((missing == 0)) || { comm -23 "$B/etc-nginx.sha" "$STATE/final.sha" | sed 's/^/    /' >&2; die "configuration integrity check failed: $missing file(s) differ from the backup"; }
 ok "configuration integrity verified: all original files present and unchanged"
@@ -296,7 +328,7 @@ NEW_VERSION=$(nginx_binary_version)
   echo "Previous Version: $PREV_VERSION"
   echo "Installed Version: $NEW_VERSION"
   echo "Configuration: VALID"
-  echo "Service: $(systemctl is-active nginx 2>/dev/null | tr a-z A-Z)"
+  echo "Service: $(nginx_state | tr a-z A-Z)"
   echo "TLS Checks: $TLS_RESULT"
   echo "Application Checks: $APP_RESULT"
   echo "Rollback Backup: AVAILABLE ($B)"

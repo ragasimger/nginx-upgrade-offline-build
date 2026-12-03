@@ -336,3 +336,28 @@ incomplete_backup_dir() {
   done
   return 1
 }
+
+# ---- systemd awareness -------------------------------------------------------------------------------
+# On hosts/containers where systemd is not the running init, `systemctl` either does not exist or fails with
+# "System has not been booted with systemd". Instead of warnings and empty values, this wrapper falls back to
+# process checks and the SysV `service` command, so every script can keep calling `systemctl` unchanged.
+have_systemd() { [[ -d /run/systemd/system ]] && command systemctl --version >/dev/null 2>&1; }
+systemctl() {
+  if have_systemd; then command systemctl "$@"; return; fi
+  local a=() x cmd=""
+  for x in "$@"; do case $x in --*) a+=("$x") ;; *) [[ -z $cmd ]] && cmd=$x ;; esac; done
+  case $cmd in
+    is-active)  if pgrep -x nginx >/dev/null 2>&1; then [[ " $* " == *" --quiet "* ]] || echo active; return 0
+                else [[ " $* " == *" --quiet "* ]] || echo inactive; return 3; fi ;;
+    is-enabled) echo unknown; return 1 ;;
+    show)       [[ " $* " == *MainPID* ]] && echo 0; return 0 ;;
+    start|restart|stop) command -v service >/dev/null 2>&1 && service nginx "$cmd" >/dev/null 2>&1 || true; return 0 ;;
+    *)          return 0 ;;   # daemon-reload, enable, disable, cat: nothing to do without systemd
+  esac
+}
+# one-word service state for reports
+nginx_state() {
+  local st; st=$(systemctl is-active nginx 2>/dev/null || true)
+  [[ -n $st ]] || st=unknown
+  if have_systemd; then printf '%s' "$st"; else printf '%s (systemd not running)' "$st"; fi
+}

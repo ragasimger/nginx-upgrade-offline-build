@@ -30,9 +30,10 @@ else fail "OS is ${PRETTY_NAME:-unknown}; this bundle is for Ubuntu $TARGET_OS_V
   || fail "architecture is $(dpkg --print-architecture 2>/dev/null), need $TARGET_ARCH"
 
 # tools
-for c in apt-get dpkg dpkg-deb dpkg-query gpg gpgv tar sha256sum flock systemctl find awk; do
+for c in apt-get dpkg dpkg-deb dpkg-query gpg gpgv tar sha256sum flock find awk; do
   command -v "$c" >/dev/null 2>&1 || fail "required tool missing: $c"
 done
+have_systemd && pass "systemd is the running init" || note "systemd is not running here - service start/stop/enable steps are skipped and the service state is judged from the nginx process"
 for c in ss openssl curl; do
   command -v "$c" >/dev/null 2>&1 || note "optional tool missing: $c (related post-install checks will be skipped/limited)"
 done
@@ -70,11 +71,13 @@ else pass "dpkg database is consistent"; fi
 if inc=$(incomplete_backup_dir); then fail "an earlier upgrade did not finish: $inc - run: bash $SCRIPT_DIR/rollback.sh $inc"; else pass "no interrupted earlier upgrade"; fi
 mkdir -p "$BACKUP_ROOT" 2>/dev/null
 [[ -d $BACKUP_ROOT && -w $BACKUP_ROOT ]] && pass "backup location writable: $BACKUP_ROOT" || fail "backup location not writable: $BACKUP_ROOT"
-[[ -d /etc/nginx ]] && pass "/etc/nginx exists" || fail "/etc/nginx does not exist"
+if [[ -f /etc/nginx/nginx.conf ]]; then pass "/etc/nginx/nginx.conf exists - existing configuration will be preserved"
+elif [[ -d /etc/nginx ]]; then note "/etc/nginx exists without nginx.conf - installation proceeds, existing files are kept"
+else note "/etc/nginx does not exist - installation proceeds with the package default configuration"; fi
 
 # 5. current nginx state
 cur=$(installed_version nginx)
-if [[ -z $cur ]]; then fail "nginx package is not installed (this bundle upgrades an existing install)"
+if [[ -z $cur ]]; then note "nginx package is not installed - this will be a fresh installation (rollback = remove nginx again)"
 else
   pass "installed nginx package: $cur (binary reports $(nginx_binary_version))"
   if [[ $cur == "$NGINX_DEB_VERSION" ]]; then note "target version already installed - installer will treat this as complete"; fi
@@ -85,8 +88,10 @@ if busy=$(pgrep -a -x 'apt|apt-get|dpkg|unattended-upgr' 2>/dev/null) && [[ -n $
   fail "another apt/dpkg process is running (see above)"; else pass "no competing package manager running"; fi
 
 # 6. current configuration validity
-if "$NGINX_BIN" -t >"$TMP/nginx-t.log" 2>&1; then pass "current nginx configuration test passes"
-else sed 's/^/        /' "$TMP/nginx-t.log" >&2; fail "current nginx configuration is INVALID - fix before upgrading"; fi
+if [[ -x $NGINX_BIN && -f /etc/nginx/nginx.conf ]]; then
+  if "$NGINX_BIN" -t >"$TMP/nginx-t.log" 2>&1; then pass "current nginx configuration test passes"
+  else sed 's/^/        /' "$TMP/nginx-t.log" >&2; fail "current nginx configuration is INVALID - fix before upgrading"; fi
+else info "no existing nginx binary/config to test - skipped"; fi
 
 # rollback readiness: exact old .debs must exist (bundle or apt cache)
 missing=0
@@ -98,6 +103,7 @@ done < <(installed_nginx_pkgs)
 if ((missing)); then
   if [[ ${ALLOW_NO_ROLLBACK_DEBS:-0} == 1 ]]; then note "proceeding WITHOUT rollback packages (ALLOW_NO_ROLLBACK_DEBS=1)"
   else fail "cannot guarantee rollback: exact installed .deb files are unavailable (bundle built for $OLD_NGINX_VERSION; see README)"; fi
+elif [[ -z $(installed_nginx_pkgs) ]]; then info "no nginx packages installed - nothing to retain for rollback"
 else pass "exact current .deb files are retained for rollback"; fi
 
 echo

@@ -51,6 +51,10 @@ if "$NGINX_BIN" -t >"$TMP/t.txt" 2>&1; then pass "nginx -t: $(tr '\n' ' ' <"$TMP
 "$NGINX_BIN" -T >"$OUTDIR/nginx-T-after.txt" 2>&1 || true
 
 # --- AC-08 service / processes ---------------------------------------------------------------
+WAS_ACTIVE=yes; ((HAVE_BASE)) && load_env "$BACKUP_DIR/state.env"
+if [[ ${WAS_ACTIVE:-yes} == no ]]; then
+  skip "service/process checks: nginx was not running before the installation, so it is not required to run now (service: $(nginx_state))"
+else
 systemctl is-active --quiet nginx && pass "service active" || fail "service is not active"
 en=$(systemctl is-enabled nginx 2>/dev/null || true)
 if ((HAVE_BASE)); then
@@ -62,6 +66,7 @@ n=$(pgrep -cx nginx || true)
 mpid=$(systemctl show -p MainPID --value nginx 2>/dev/null || echo 0)
 if [[ $mpid != 0 ]]; then
   readlink "/proc/$mpid/exe" 2>/dev/null | grep -q '(deleted)' && fail "master process still runs a deleted (old) binary - restart nginx" || pass "master process runs the installed binary"
+fi
 fi
 
 # --- listening ports ----------------------------------------------------------------------------
@@ -83,7 +88,8 @@ if grep -Eq '\[(emerg|alert|crit)\]' "$OUTDIR/journal-nginx.txt" "$OUTDIR/error-
 else pass "no emerg/alert/crit entries in recent logs"; fi
 
 # --- AC-05 / AC-06 configuration + SSL preservation ----------------------------------------------------
-if ((HAVE_BASE)); then
+HAD_DIR=1; ((HAVE_BASE)) && load_env "$BACKUP_DIR/state.env"
+if ((HAVE_BASE)) && [[ ${HAD_DIR:-1} == 1 ]]; then
   snapshot_tree /etc/nginx "$TMP/now"
   old_only=$( (LC_ALL=C comm -23 "$BACKUP_DIR/etc-nginx.meta" "$TMP/now.meta"; LC_ALL=C comm -23 "$BACKUP_DIR/etc-nginx.sha" "$TMP/now.sha") | head -20)
   new_only=$( (LC_ALL=C comm -13 "$BACKUP_DIR/etc-nginx.meta" "$TMP/now.meta") | head -20)
@@ -93,7 +99,7 @@ if ((HAVE_BASE)); then
   ssl_files_hashes >"$TMP/ssl.now"
   if diff -q "$BACKUP_DIR/ssl-files-sha256.txt" "$TMP/ssl.now" >/dev/null; then pass "SSL certificates/keys intact ($(wc -l <"$TMP/ssl.now") files; content, mode, owner)"
   else fail "SSL files differ from backup"; diff "$BACKUP_DIR/ssl-files-sha256.txt" "$TMP/ssl.now" | sed 's/^/        /' >&2; fi
-else skip "config/SSL comparison (no backup baseline)"; fi
+else skip "config/SSL comparison (no pre-existing configuration to compare with)"; fi
 
 # --- AC-10 TLS ---------------------------------------------------------------------------------------------
 if command -v openssl >/dev/null 2>&1; then

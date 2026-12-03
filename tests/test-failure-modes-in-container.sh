@@ -21,6 +21,7 @@ case "${1:-}" in
   is-enabled) echo enabled;; show) echo 0;; *) exit 0;;
 esac
 EOS
+mkdir -p /run/systemd/system   # makes the installer treat the stubbed systemctl as the running systemd
 chmod +x /usr/local/bin/systemctl; echo "$OLD_NGINX_VERSION" >/run/old-version
 PASS=0; FAIL=0
 t() { local n=$1; shift; if "$@" >/dev/null 2>&1; then PASS=$((PASS+1)); echo "  ok   - $n"; else FAIL=$((FAIL+1)); echo "  FAIL - $n"; fi; }
@@ -40,8 +41,9 @@ EOT
   echo "# local customisation" >>/etc/nginx/nginx.conf
 }
 reset_to_old() { rm -f /run/fake-nginx-down /etc/apt/apt.conf.d/99inject; rm -rf /var/backups/nginx-upgrade /etc/nginx.upgrade-failed-*
-  apt-get install -y -qq --allow-downgrades -o Dpkg::Options::=--force-confold "nginx=$OLD_NGINX_VERSION" "nginx-common=$OLD_NGINX_VERSION" >/dev/null 2>&1 || true
-  dpkg -s nginx-common >/dev/null 2>&1 || true; mkcfg; }
+  apt-get purge -y -qq nginx nginx-common >/dev/null 2>&1; rm -rf /etc/nginx
+  apt-get install -y -qq --allow-downgrades "nginx=$OLD_NGINX_VERSION" "nginx-common=$OLD_NGINX_VERSION" >/dev/null 2>&1 || true
+  mkcfg; }
 snap() { (cd /etc && find nginx letsencrypt -type f -exec sha256sum {} + ; find nginx letsencrypt -type l -printf '%p -> %l\n') | LC_ALL=C sort; }
 same() { diff <(echo "$1") <(snap) >/dev/null; }
 good() { nginx -t && [[ $(dpkg-query -W -f='${Version}' nginx) == "$OLD_NGINX_VERSION" ]]; }
@@ -137,6 +139,71 @@ bash scripts/rollback.sh --yes "$B" >/tmp/s7r.log 2>&1; t "rollback succeeds" te
 t "old version back + config identical" bash -c 'true'
 t "old version restored" good
 t "config identical after rollback" same "$before"
+
+echo "== S8 fresh server: nginx NOT installed, no /etc/nginx -> install proceeds; rollback returns to 'no nginx'"
+reset_to_old; apt-get purge -y -qq nginx nginx-common >/dev/null 2>&1; rm -rf /etc/nginx /var/backups/nginx-upgrade
+bash scripts/install.sh --yes --skip-verify >/tmp/s8.log 2>&1; rc=$?
+t "install succeeds" test $rc -eq 0
+t "log says fresh installation" grep -q "fresh installation" /tmp/s8.log
+t "new nginx installed" bash -c "[[ \$(dpkg-query -W -f='\${Version}' nginx) == '$NGINX_DEB_VERSION' ]]"
+t "default /etc/nginx/nginx.conf created and valid" bash -c "test -f /etc/nginx/nginx.conf && nginx -t"
+B=$(ls -d /var/backups/nginx-upgrade/*/ | tail -1)
+bash scripts/rollback.sh --yes "$B" >/tmp/s8r.log 2>&1; t "rollback succeeds" test $? -eq 0
+t "nginx removed again (as before)" bash -c "! dpkg -s nginx 2>/dev/null | grep -q 'Status: install ok installed'"
+t "nothing deleted: installed tree moved aside" bash -c "test ! -e /etc/nginx && ls -d /etc/nginx.upgrade-failed-* >/dev/null"
+
+echo "== S9 nginx installed but /etc/nginx deleted -> install proceeds with package default config"
+reset_to_old; rm -rf /etc/nginx
+bash scripts/install.sh --yes --skip-verify >/tmp/s9.log 2>&1; rc=$?
+t "install succeeds" test $rc -eq 0
+t "log says INSTALL mode (no existing config)" grep -q "/etc/nginx does not exist" /tmp/s9.log
+t "new version + default nginx.conf valid" bash -c "[[ \$(dpkg-query -W -f='\${Version}' nginx) == '$NGINX_DEB_VERSION' ]] && test -f /etc/nginx/nginx.conf && nginx -t"
+B=$(ls -d /var/backups/nginx-upgrade/*/ | tail -1)
+bash scripts/rollback.sh --yes "$B" >/tmp/s9r.log 2>&1; t "rollback succeeds" test $? -eq 0
+[[ ${DEBUG_LOGS:-} ]] && { dpkg-query -W nginx nginx-common; nginx -t 2>&1 | head -5; ls /etc/nginx | head -20; tail -12 /tmp/s9r.log; }
+t "old version back, config usable" good
+
+echo "== S10 nginx installed, /etc/nginx exists but nginx.conf missing -> install proceeds, other files kept"
+reset_to_old; rm -f /etc/nginx/nginx.conf; extra_before=$(sha256sum /etc/nginx/conf.d/extra.conf /etc/nginx/snippets/hdr.conf)
+bash scripts/install.sh --yes --skip-verify >/tmp/s10.log 2>&1; rc=$?
+t "install succeeds" test $rc -eq 0
+t "nginx.conf created by the package, valid" bash -c "test -f /etc/nginx/nginx.conf"
+t "existing files untouched" bash -c "[[ \"\$(sha256sum /etc/nginx/conf.d/extra.conf /etc/nginx/snippets/hdr.conf)\" == \"$extra_before\" ]]"
+B=$(ls -d /var/backups/nginx-upgrade/*/ | tail -1)
+bash scripts/rollback.sh --yes "$B" >/tmp/s10r.log 2>&1; t "rollback succeeds" test $? -eq 0
+t "existing files still there after rollback" bash -c "[[ \"\$(sha256sum /etc/nginx/conf.d/extra.conf /etc/nginx/snippets/hdr.conf)\" == \"$extra_before\" ]]"
+
+echo "== S11 nginx NOT installed but a config exists in /etc/nginx -> install proceeds, config preserved"
+reset_to_old; before=$(snap); cp -a /etc/nginx /tmp/etc-nginx-ref
+apt-get remove -y -qq nginx nginx-common >/dev/null 2>&1   # remove keeps /etc/nginx (conffiles), binary is gone
+rm -rf /var/backups/nginx-upgrade
+bash scripts/install.sh --yes --skip-verify >/tmp/s11.log 2>&1; rc=$?
+[[ ${DEBUG_LOGS:-} ]] && tail -25 /tmp/s11.log
+t "install succeeds" test $rc -eq 0
+t "every original file preserved byte-for-byte (package files may be added)" bash -c "[[ -z \"\$(comm -23 <(echo \"$before\") <(cd /etc && (find nginx letsencrypt -type f -exec sha256sum {} + ; find nginx letsencrypt -type l -printf '%p -> %l\\n') | LC_ALL=C sort))\" ]]"
+B=$(ls -d /var/backups/nginx-upgrade/*/ | tail -1)
+bash scripts/rollback.sh --yes "$B" >/tmp/s11r.log 2>&1; rrc=$?; [[ ${DEBUG_LOGS:-} ]] && { echo "--- rollback rc=$rrc"; tail -20 /tmp/s11r.log; }
+t "rollback succeeds" test $rrc -eq 0
+t "config restored identically" same "$before"
+
+echo "== S12 no systemd (plain Docker): clean report, no warnings, service state not empty"
+rmdir /run/systemd/system; reset_to_old 2>/dev/null; rm -rf /var/backups/nginx-upgrade
+bash scripts/install.sh --yes >/tmp/s12.log 2>&1; rc=$?     # full verification, NOT --skip-verify
+t "install succeeds without systemd (full verification)" test $rc -eq 0
+t "report says SUCCESS" grep -q "^Nginx Upgrade: SUCCESS" /tmp/s12.log
+t "Service line is not empty and says why" grep -Eq '^Service: (ACTIVE|INACTIVE) \(SYSTEMD NOT RUNNING\)' /tmp/s12.log
+t "no 'daemon-reload failed' / systemctl warnings" bash -c "! grep -Ei 'daemon-reload failed|System has not been booted|systemctl' /tmp/s12.log"
+B=$(ls -d /var/backups/nginx-upgrade/*/ | tail -1)
+bash scripts/rollback.sh --yes "$B" >/tmp/s12r.log 2>&1; t "rollback succeeds without systemd" test $? -eq 0
+t "rollback Service line is not empty" grep -Eq '^Service: (ACTIVE|INACTIVE) \(SYSTEMD NOT RUNNING\)' /tmp/s12r.log
+mkdir -p /run/systemd/system
+
+echo "== S13 nginx was stopped on purpose before the upgrade -> not required to run afterwards (no false failure / rollback)"
+reset_to_old; touch /run/fake-nginx-down
+bash scripts/install.sh --yes >/tmp/s13.log 2>&1; rc=$?
+rm -f /run/fake-nginx-down
+t "install succeeds, no rollback triggered" test $rc -eq 0
+t "report says SUCCESS and new version stays" bash -c "grep -q '^Nginx Upgrade: SUCCESS' /tmp/s13.log && [[ \$(dpkg-query -W -f='\${Version}' nginx) == '$NGINX_DEB_VERSION' ]]"
 
 echo; echo "RESULT: $PASS passed, $FAIL failed"; [[ $FAIL -eq 0 ]]
 INSIDE

@@ -157,6 +157,21 @@ longer needed.
 
 ---
 
+## What the installer does when things are missing
+
+| Situation on the server | Behaviour |
+|---|---|
+| nginx installed, `/etc/nginx/nginx.conf` present | **Upgrade.** Existing config preserved byte-for-byte; package-added files quarantined. |
+| nginx installed, `/etc/nginx` or `nginx.conf` missing | **Install proceeds.** Package default config is created; any other existing files are kept. |
+| nginx not installed, no `/etc/nginx` | **Fresh install.** Rollback removes nginx again (nothing was there before). |
+| nginx not installed, config exists in `/etc/nginx` | **Install proceeds**, existing config kept; rollback restores it and removes nginx. |
+| nginx was stopped before the upgrade | Not required to be running afterwards (no false failure). |
+| systemd not running (e.g. plain Docker) | Service steps skipped; service state judged from the nginx process; report says `(SYSTEMD NOT RUNNING)`. |
+
+In every case the current `/etc/nginx` is moved to `/etc/nginx.upgrade-failed-<ts>` on rollback, never deleted.
+
+---
+
 ## Quick reference
 
 ```
